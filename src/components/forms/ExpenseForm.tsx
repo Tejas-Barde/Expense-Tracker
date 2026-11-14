@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Modal from "../Modal";
+import AmountInput from "../AmountInput";
+import InfoTip from "../InfoTip";
 import { useData } from "../../lib/hooks";
 import { addExpense, deleteExpense, updateExpense } from "../../lib/services/expenses";
 import { friendNameKey, normalizeFriendName, removeExpenseFinanceData, replaceExpenseFinanceData, restoreFinanceData } from "../../lib/services/finance";
@@ -13,11 +15,12 @@ import type { Expense, Trip } from "../../types";
 import { evaluateAmount, localDate, money, round2, toLocalInput } from "../../lib/utils";
 
 type PaymentMode = "self" | "friend_paid" | "paid_for_friend" | "borrowed";
-const MODES: { value: PaymentMode; label: string; summary: string; hint: string }[] = [
-  { value: "self", label: "I paid", summary: "You paid", hint: "Paid from your own account. Your balance and the category both go down by the full amount." },
-  { value: "friend_paid", label: "Someone else paid", summary: "Someone else paid", hint: "Enter only your share as the amount. It counts in your category spending and is added to what you owe them, but your account balance does not change until you settle." },
-  { value: "paid_for_friend", label: "I paid for others", summary: "You paid for others", hint: "Enter what you paid in total. Your account goes down by that amount, but only your own share counts in the category. The rest is recorded as money owed to you." },
-  { value: "borrowed", label: "Borrowed money", summary: "Paid with borrowed money", hint: "Spent with money borrowed from someone. It counts in the category, and the amount is recorded as payable to the lender. Your account is unchanged until you repay." },
+const NEW_TRIP = "__new__";
+const MODES: { value: PaymentMode; label: string; sub: string; info: string }[] = [
+  { value: "self", label: "I paid", sub: "From my account", info: "Paid from your own account. Your balance and the category both go down by the full amount." },
+  { value: "friend_paid", label: "Paid for me", sub: "Someone else paid", info: "Enter only your share as the amount. It counts in your category spending and is added to what you owe them. Your account balance does not change until you settle." },
+  { value: "paid_for_friend", label: "Split", sub: "I paid for others", info: "Enter the total you paid. Your account goes down by that amount, but only your own share counts in the category. The rest is recorded as owed to you." },
+  { value: "borrowed", label: "Borrowed", sub: "Used borrowed money", info: "Spent with money borrowed from someone. It counts in the category, and the amount is recorded as payable to the lender. Your account does not change until you repay." },
 ];
 
 const Field = ({ label, error, hint, children }: { label: string; error?: string; hint?: string; children: React.ReactNode }) => (
@@ -41,7 +44,6 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
   const [tripId, setTripId] = useState("");
   const [newTripName, setNewTripName] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  const [showMore, setShowMore] = useState(false);
   const [splitMode, setSplitMode] = useState<"equal" | "exact">("equal");
   const [splitFriends, setSplitFriends] = useState<{ name: string; share: string }[]>([]);
   const categoryTouched = useRef(false);
@@ -65,12 +67,12 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
     const sharedLoans = finance.loans.filter((loan) => loan.expenseId === expense.$id);
     const linkedBorrowing = finance.borrowings?.find((item) => item.expenseId === expense.$id);
     if (friendPaid) {
-      setPaymentMode("friend_paid"); setFriendName(friendPaid.friend); setSplitFriends([]); setShowMore(true);
+      setPaymentMode("friend_paid"); setFriendName(friendPaid.friend); setSplitFriends([]);
     } else if (sharedLoans.length) {
-      setPaymentMode("paid_for_friend"); setSplitMode("exact"); setShowMore(true);
+      setPaymentMode("paid_for_friend"); setSplitMode("exact");
       setSplitFriends(sharedLoans.map((loan) => ({ name: loan.friend, share: String(loan.amount) })));
     } else if (linkedBorrowing) {
-      setPaymentMode("borrowed"); setBorrowedFrom(linkedBorrowing.lender); setShowMore(true);
+      setPaymentMode("borrowed"); setBorrowedFrom(linkedBorrowing.lender);
     }
   }, [expense, finance.friendPaidExpenses, finance.loans, finance.borrowings]);
   useEffect(() => {
@@ -78,7 +80,6 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
     tripLoadedFor.current = expense.$id;
     const existingTrip = trips.find((trip) => trip.expenseIds.includes(expense.$id));
     setTripId(existingTrip?.id ?? "");
-    if (existingTrip) setShowMore(true);
   }, [expense, trips]);
 
   // ---- Derived values ---------------------------------------------------------------------------------
@@ -108,6 +109,7 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
   else if (!(parsedAmount > 0)) errors.amount = "Enter an amount greater than zero.";
   if (!categoryId) errors.category = "Choose a category.";
   if (dt && !Number.isFinite(new Date(dt).getTime())) errors.date = "Enter a valid date and time.";
+  if (tripId === NEW_TRIP && !newTripName.trim()) errors.trip = "Name the new trip, or choose None.";
   if (paymentMode === "friend_paid" && !normalizeFriendName(friendName)) errors.payer = "Enter the name of the person who paid.";
   if (paymentMode === "borrowed" && !normalizeFriendName(borrowedFrom)) errors.lender = "Enter the name of the person you borrowed from.";
   if (paymentMode === "paid_for_friend") {
@@ -143,8 +145,8 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
         : await addExpense(uid, { amount: expenseAmount, categoryId, note: note.trim(), timestamp });
       const expenseId = expense?.$id ?? created.$id;
       try {
-        let selectedTripId = tripId;
-        const wantedTrip = newTripName.trim();
+        let selectedTripId = tripId === NEW_TRIP ? "" : tripId;
+        const wantedTrip = tripId === NEW_TRIP ? newTripName.trim() : "";
         if (wantedTrip) {
           // Typing the name of a trip that already exists simply uses that trip.
           const existing = (await listTrips(uid)).find((trip) => sameName(trip.name, wantedTrip));
@@ -229,7 +231,6 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
   const submit = (another: boolean) => {
     setSubmitted(true);
     if (!valid) {
-      if (errors.payer || errors.lender || errors.split) setShowMore(true);
       toast.error(Object.values(errors)[0]);
       return;
     }
@@ -250,7 +251,6 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
   const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
   const yesterdayInput = toLocalInput(yesterday);
   const dateChoice = !dt ? "now" : localDate(new Date(dt).toISOString()) === localDate(yesterday.toISOString()) ? "yesterday" : "custom";
-  const tripName = trips.find((trip) => trip.id === tripId)?.name || newTripName.trim();
 
   const onNoteChange = (value: string) => {
     setNote(value);
@@ -259,8 +259,18 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
     if (!categoryTouched.current && remembered && categories.some((category) => category.$id === remembered)) setCat(remembered);
   };
 
+  const amountLabel = paymentMode === "friend_paid" ? "Your share" : paymentMode === "paid_for_friend" ? "Total paid" : "Amount";
+  const recentPeople = friendSuggestions.filter((name) => !splitFriends.some((person) => sameName(person.name, name))).slice(0, 6);
+  const addPerson = (name = "") => setSplitFriends([...splitFriends, { name, share: "" }]);
+  const others = Math.max(expenseAmount - yourShare, 0);
+  const sharePct = (part: number) => (expenseAmount > 0 ? Math.max(0, Math.min(100, (part / expenseAmount) * 100)) : 0);
+  const equalShare = splitFriends.length > 0 && expenseAmount > 0 ? round2(expenseAmount / (splitFriends.length + 1)) : 0;
+  const chipBase = "chip min-h-10 rounded-full border px-3 text-sm";
+  const chipOn = "border-accent/70 bg-accent/10 font-medium text-text";
+  const chipOff = "border-line bg-white/5 text-mute hover:border-white/25 hover:text-text";
+
   return (
-    <Modal title={expense ? "Edit transaction" : "Add transaction"} onClose={onClose} footer={
+    <Modal title={expense ? "Edit transaction" : "New transaction"} onClose={onClose} footer={
       <div className={expense ? "" : "grid gap-2 sm:grid-cols-2"}>
         <button className="btn w-full disabled:opacity-40" type="submit" form="expense-form" disabled={m.isPending}>
           {m.isPending ? "Saving…" : expense ? "Save changes" : "Add transaction"}
@@ -268,122 +278,141 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
         {!expense && <button type="button" className="btn-ghost w-full disabled:opacity-40" disabled={m.isPending} onClick={() => submit(true)}>Save and add another</button>}
       </div>
     }>
-      <form id="expense-form" className="space-y-4" noValidate onSubmit={(event) => { event.preventDefault(); submit(false); }}>
+      <form id="expense-form" className="space-y-5" noValidate onSubmit={(event) => { event.preventDefault(); submit(false); }}>
         <datalist id="expense-note-suggestions">{noteSuggestions.map((suggestion) => <option key={suggestion} value={suggestion} />)}</datalist>
         <datalist id="friend-name-suggestions">{friendSuggestions.map((suggestion) => <option key={suggestion} value={suggestion} />)}</datalist>
 
-        <Field label={paymentMode === "friend_paid" ? "Your share (₹)" : paymentMode === "paid_for_friend" ? "Total you paid (₹)" : "Amount (₹)"} error={show("amount")}
-          hint={isFormula && parsedAmount !== null ? `= ${money(parsedAmount)}` : "You can type a sum, like 250+120."}>
-          <input ref={amountRef} className="input text-lg font-semibold" type="text" inputMode="decimal" placeholder="0" value={amount} autoComplete="off"
-            aria-invalid={!!show("amount")} onChange={(e) => setAmount(e.target.value)} autoFocus={!expense} />
-        </Field>
-        {!expense && onEmi && <button type="button" className="-mt-2 min-h-11 text-sm font-medium text-accent" onClick={onEmi}>Buying on EMI? Set up the installments</button>}
+        <section>
+          <div className="mb-1.5 flex items-center justify-between gap-3">
+            <span className="text-sm font-medium">{amountLabel}</span>
+            {!expense && onEmi && <button type="button" className="min-h-9 rounded-full px-2.5 text-xs font-semibold text-accent transition hover:bg-accent/10" onClick={onEmi}>Buying on EMI?</button>}
+          </div>
+          <AmountInput size="lg" inputRef={amountRef} value={amount} onChange={setAmount} invalid={!!show("amount")} autoFocus={!expense} ariaLabel={amountLabel} quick={[100, 500, 1000]} />
+          {show("amount") && <p role="alert" className="mt-1.5 text-xs text-red-300">{show("amount")}</p>}
+        </section>
 
         <fieldset>
-          <legend className="mb-1 text-sm font-medium">Category</legend>
+          <legend className="mb-1.5 flex items-center gap-1.5 text-sm font-medium">Payment
+            <InfoTip>{mode.info}</InfoTip></legend>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="Payment">
+            {MODES.map((item) => (
+              <button key={item.value} type="button" role="radio" aria-checked={paymentMode === item.value} onClick={() => setPaymentMode(item.value)}
+                className={`chip min-h-14 rounded-2xl border px-2 py-2 text-left ${paymentMode === item.value ? chipOn : chipOff}`}>
+                <span className="block text-sm font-semibold leading-tight">{item.label}</span>
+                <span className="block text-[11px] leading-tight text-mute">{item.sub}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        {paymentMode === "friend_paid" && (
+          <section className="expand-in space-y-2.5 rounded-2xl border border-line bg-black/20 p-3">
+            <label className="block text-sm font-medium">Paid by
+              <input className="input mt-1.5" list="friend-name-suggestions" value={friendName} autoComplete="off" placeholder="Name" aria-invalid={!!show("payer")} onChange={(e) => setFriendName(e.target.value)} /></label>
+            {friendSuggestions.length > 0 && <div className="flex flex-wrap gap-2">{friendSuggestions.slice(0, 6).map((name) => <button key={name} type="button" className={`${chipBase} ${sameName(friendName, name) ? chipOn : chipOff}`} onClick={() => setFriendName(name)}>{name}</button>)}</div>}
+            {show("payer") && <p role="alert" className="text-xs text-red-300">{show("payer")}</p>}
+          </section>
+        )}
+
+        {paymentMode === "borrowed" && (
+          <section className="expand-in space-y-2.5 rounded-2xl border border-line bg-black/20 p-3">
+            <label className="block text-sm font-medium">Borrowed from
+              <input className="input mt-1.5" list="friend-name-suggestions" value={borrowedFrom} autoComplete="off" placeholder="Name" aria-invalid={!!show("lender")} onChange={(e) => setBorrowedFrom(e.target.value)} /></label>
+            {friendSuggestions.length > 0 && <div className="flex flex-wrap gap-2">{friendSuggestions.slice(0, 6).map((name) => <button key={name} type="button" className={`${chipBase} ${sameName(borrowedFrom, name) ? chipOn : chipOff}`} onClick={() => setBorrowedFrom(name)}>{name}</button>)}</div>}
+            {show("lender") && <p role="alert" className="text-xs text-red-300">{show("lender")}</p>}
+          </section>
+        )}
+
+        {paymentMode === "paid_for_friend" && (
+          <section className="expand-in space-y-3 rounded-2xl border border-line bg-black/20 p-3">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm font-medium">Split with</p>
+              <div role="radiogroup" aria-label="Split method" className="inline-flex rounded-full border border-line bg-black/30 p-0.5 text-xs font-medium">
+                {([["equal", "Equally"], ["exact", "Custom"]] as const).map(([value, label]) => (
+                  <button key={value} type="button" role="radio" aria-checked={splitMode === value} onClick={() => setSplitMode(value)}
+                    className={`min-h-8 rounded-full px-3.5 transition ${splitMode === value ? "bg-accent text-[#03110a]" : "text-mute hover:text-text"}`}>{label}</button>
+                ))}
+              </div>
+            </div>
+            {recentPeople.length > 0 && (
+              <div className="flex flex-wrap gap-2" aria-label="Recent people">
+                {recentPeople.map((name) => <button key={name} type="button" className={`${chipBase} ${chipOff}`} onClick={() => addPerson(name)}>+ {name}</button>)}
+              </div>
+            )}
+            <div className="space-y-2">
+              {splitFriends.map((person, index) => (
+                <div key={index} className="expand-in grid grid-cols-[1fr_auto] gap-2">
+                  <input className="input" list="friend-name-suggestions" value={person.name} placeholder="Name" autoComplete="off" aria-label={`Person ${index + 1}`} autoFocus={!person.name && index === splitFriends.length - 1}
+                    onChange={(event) => setSplitFriends(splitFriends.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item))} />
+                  <button type="button" className="grid min-h-11 min-w-11 place-items-center rounded-xl text-mute transition hover:bg-white/5 hover:text-red-300" aria-label={`Remove ${person.name || `person ${index + 1}`}`}
+                    onClick={() => setSplitFriends(splitFriends.filter((_, itemIndex) => itemIndex !== index))}>✕</button>
+                  {splitMode === "exact"
+                    ? <AmountInput className="col-span-2" value={person.share} ariaLabel={`Amount ${person.name || `person ${index + 1}`} owes you`} placeholder="Their share" noPreview
+                        onChange={(value) => setSplitFriends(splitFriends.map((item, itemIndex) => itemIndex === index ? { ...item, share: value } : item))} />
+                    : equalShare > 0 && <p className="col-span-2 -mt-1 text-xs text-mute num">Owes you {money(equalShare)}</p>}
+                </div>
+              ))}
+              <button type="button" className="chip min-h-10 rounded-full border border-dashed border-white/20 px-4 text-sm font-medium text-accent hover:border-accent/60" onClick={() => addPerson()}>+ Add person</button>
+              {splitMode === "exact" && splitFriends.length > 1 && expenseAmount > 0 && (
+                <button type="button" className="chip ml-2 min-h-10 rounded-full border border-line bg-white/5 px-3 text-sm text-mute hover:text-text"
+                  onClick={() => setSplitFriends(splitFriends.map((item) => ({ ...item, share: String(equalShare) })))}>Fill equally</button>
+              )}
+            </div>
+            {splitFriends.length > 0 && expenseAmount > 0 && (
+              <div className="rounded-xl border border-line bg-black/20 p-3">
+                <div className="flex h-2 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
+                  <div className="bg-accent transition-[width] duration-500" style={{ width: `${sharePct(yourShare)}%` }} />
+                  <div className="bg-sky-400 transition-[width] duration-500" style={{ width: `${sharePct(others)}%` }} />
+                </div>
+                <p className="mt-2 flex justify-between gap-3 text-xs"><span><span className="text-mute">Your share </span><span className="font-semibold num">{money(yourShare)}</span></span><span><span className="text-mute">Owed to you </span><span className="font-semibold num">{money(others)}</span></span></p>
+              </div>
+            )}
+            {show("split") && <p role="alert" className="text-xs text-red-300">{show("split")}</p>}
+          </section>
+        )}
+
+        <fieldset>
+          <legend className="mb-1.5 text-sm font-medium">Category</legend>
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Category">
             {orderedCategories.map((category) => {
               const active = categoryId === category.$id;
               return (
-                <button type="button" role="radio" aria-checked={active} key={category.$id}
-                  className={`flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm ${active ? "border-accent bg-accent/10 font-medium text-text" : "border-line bg-ink text-mute hover:text-text"}`}
+                <button type="button" role="radio" aria-checked={active} key={category.$id} className={`${chipBase} flex items-center gap-2 ${active ? chipOn : chipOff}`}
                   onClick={() => { categoryTouched.current = true; setCat(category.$id); }}>
                   <span className="size-2.5 shrink-0 rounded-full" style={{ background: category.color }} aria-hidden="true" />{category.name}
                 </button>
               );
             })}
           </div>
-          {show("category") && <p role="alert" className="mt-1 text-xs text-red-300">{show("category")}</p>}
+          {show("category") && <p role="alert" className="mt-1.5 text-xs text-red-300">{show("category")}</p>}
         </fieldset>
 
-        <Field label="Note (optional)" hint={!expense && !categoryTouched.current ? "Notes you have used before fill in the category for you." : undefined}>
-          <input className="input" list="expense-note-suggestions" placeholder="What was this for?" value={note} maxLength={120} onChange={(e) => onNoteChange(e.target.value)} />
+        <Field label="Note">
+          <input className="input" list="expense-note-suggestions" placeholder="Optional" value={note} maxLength={120} onChange={(e) => onNoteChange(e.target.value)} />
         </Field>
 
         <fieldset>
-          <legend className="mb-1 text-sm font-medium">When</legend>
+          <legend className="mb-1.5 text-sm font-medium">Date</legend>
           <div className="flex flex-wrap gap-2">
-            {([["now", "Now"], ["yesterday", "Yesterday"], ["custom", "Pick date"]] as const).map(([value, label]) => (
-              <button key={value} type="button" aria-pressed={dateChoice === value}
-                className={`min-h-11 rounded-full border px-4 text-sm ${dateChoice === value ? "border-accent bg-accent/10 font-medium text-text" : "border-line bg-ink text-mute"}`}
+            {([["now", "Today"], ["yesterday", "Yesterday"], ["custom", "Pick a date"]] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={dateChoice === value} className={`${chipBase} ${dateChoice === value ? chipOn : chipOff}`}
                 onClick={() => setDt(value === "now" ? "" : value === "yesterday" ? yesterdayInput : (dt || toLocalInput(new Date())))}>{label}</button>
             ))}
           </div>
-          {dateChoice !== "now" && <input className="input mt-2" type="datetime-local" aria-label="Date and time" value={dt} onChange={(e) => setDt(e.target.value)} />}
-          {show("date") && <p role="alert" className="mt-1 text-xs text-red-300">{show("date")}</p>}
+          {dateChoice !== "now" && <input className="input expand-in mt-2" type="datetime-local" aria-label="Date and time" value={dt} onChange={(e) => setDt(e.target.value)} />}
+          {show("date") && <p role="alert" className="mt-1.5 text-xs text-red-300">{show("date")}</p>}
         </fieldset>
 
-        {!showMore ? (
-          <button type="button" className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border border-line bg-ink px-3 text-left text-sm" onClick={() => setShowMore(true)}>
-            <span className="min-w-0 truncate"><span className="text-mute">Paid by </span>{mode.summary}{tripName ? <span className="text-mute"> · Trip: {tripName}</span> : null}</span>
-            <span className="shrink-0 font-medium text-accent">Change</span>
-          </button>
-        ) : (
-          <div className="space-y-4 rounded-xl border border-line bg-ink p-3">
-            <fieldset>
-              <legend className="mb-1 text-sm font-medium">Who paid?</legend>
-              <div className="grid grid-cols-2 gap-2">
-                {MODES.map((item) => (
-                  <button key={item.value} type="button" aria-pressed={paymentMode === item.value}
-                    className={`min-h-11 rounded-lg border px-2 text-sm leading-tight ${paymentMode === item.value ? "border-accent bg-accent/10 font-medium text-accent" : "border-line bg-panel text-mute"}`}
-                    onClick={() => setPaymentMode(item.value)}>{item.label}</button>
-                ))}
-              </div>
-              <p className="mt-2 text-xs leading-relaxed text-mute">{mode.hint}</p>
-            </fieldset>
-
-            {paymentMode === "friend_paid" && (
-              <Field label="Paid by" error={show("payer")}>
-                <input className="input" list="friend-name-suggestions" value={friendName} autoComplete="off" aria-invalid={!!show("payer")}
-                  onChange={(e) => setFriendName(e.target.value)} placeholder="Name of the person who paid" />
-              </Field>
-            )}
-            {paymentMode === "borrowed" && (
-              <Field label="Borrowed from" error={show("lender")}>
-                <input className="input" list="friend-name-suggestions" value={borrowedFrom} autoComplete="off" aria-invalid={!!show("lender")}
-                  onChange={(e) => setBorrowedFrom(e.target.value)} placeholder="Name of the lender" />
-              </Field>
-            )}
-            {paymentMode === "paid_for_friend" && (
-              <div className="space-y-3">
-                <p className="text-sm font-medium">Who did you pay for?</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button type="button" className={`btn-ghost ${splitMode === "equal" ? "!border-accent !bg-accent/10 !text-accent" : ""}`} onClick={() => setSplitMode("equal")}>Split equally</button>
-                  <button type="button" className={`btn-ghost ${splitMode === "exact" ? "!border-accent !bg-accent/10 !text-accent" : ""}`} onClick={() => setSplitMode("exact")}>Exact amounts</button>
-                </div>
-                <div className="space-y-2">
-                  {splitFriends.map((person, index) => (
-                    <div key={index} className="grid grid-cols-[1fr_auto] gap-2">
-                      <input className="input" list="friend-name-suggestions" value={person.name} placeholder="Name" autoComplete="off" aria-label={`Person ${index + 1} name`}
-                        onChange={(event) => setSplitFriends(splitFriends.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item))} />
-                      <button type="button" className="grid min-h-11 min-w-11 place-items-center rounded-lg text-mute hover:text-red-300" aria-label={`Remove ${person.name || `person ${index + 1}`}`}
-                        onClick={() => setSplitFriends(splitFriends.filter((_, itemIndex) => itemIndex !== index))}>✕</button>
-                      {splitMode === "exact" && <input className="input col-span-2" type="number" min="0" step="0.01" inputMode="decimal"
-                        value={person.share} placeholder="Amount they owe you" aria-label={`Amount ${person.name || `person ${index + 1}`} owes you`}
-                        onChange={(event) => setSplitFriends(splitFriends.map((item, itemIndex) => itemIndex === index ? { ...item, share: event.target.value } : item))} />}
-                    </div>
-                  ))}
-                  <button type="button" className="min-h-11 text-sm font-medium text-accent" onClick={() => setSplitFriends([...splitFriends, { name: "", share: "" }])}>+ Add a person</button>
-                </div>
-                {show("split") && <p role="alert" className="text-xs text-red-300">{show("split")}</p>}
-                {expenseAmount > 0 && splitFriends.length > 0 && (
-                  <p className="text-xs text-mute">Your share: <span className="font-medium text-text">{money(yourShare)}</span>{" · "}Owed to you: <span className="font-medium text-text">{money(Math.max(expenseAmount - yourShare, 0))}</span></p>
-                )}
-              </div>
-            )}
-
-            <div>
-              <p className="mb-1 text-sm font-medium">Trip (optional)</p>
-              <select className="input" aria-label="Trip" value={tripId} onChange={(event) => { setTripId(event.target.value); if (event.target.value) setNewTripName(""); }}>
-                <option value="">Not part of a trip</option>
-                {trips.map((trip) => <option key={trip.id} value={trip.id}>{trip.name}</option>)}
-              </select>
-              <input className="input mt-2" value={newTripName} placeholder="Or start a new trip, e.g. Goa 2026" aria-label="New trip name"
-                onChange={(event) => { setNewTripName(event.target.value); if (event.target.value) setTripId(""); }} />
-            </div>
-          </div>
-        )}
-
+        <fieldset>
+          <legend className="mb-1.5 text-sm font-medium">Trip</legend>
+          <select className="input" aria-label="Trip" value={tripId} onChange={(event) => setTripId(event.target.value)}>
+            <option value="">None</option>
+            {trips.map((trip) => <option key={trip.id} value={trip.id}>{trip.name}</option>)}
+            <option value={NEW_TRIP}>New trip…</option>
+          </select>
+          {tripId === NEW_TRIP && <input className="input expand-in mt-2" value={newTripName} placeholder="Trip name, e.g. Goa 2026" aria-label="New trip name" autoFocus onChange={(event) => setNewTripName(event.target.value)} />}
+          {show("trip") && <p role="alert" className="mt-1.5 text-xs text-red-300">{show("trip")}</p>}
+        </fieldset>
       </form>
     </Modal>
   );

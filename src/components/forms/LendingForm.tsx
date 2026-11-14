@@ -50,7 +50,7 @@ export default function LendingForm({ onClose }: { onClose: () => void }) {
   ].filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
   return (
-    <Modal title="Record a loan or borrowing" onClose={onClose}>
+    <Modal title="New entry" onClose={onClose}>
       <form className="space-y-4" noValidate onSubmit={async (event) => {
         event.preventDefault();
         setSubmitted(true);
@@ -67,12 +67,12 @@ export default function LendingForm({ onClose }: { onClose: () => void }) {
         if (ok) mutation.mutate();
       }}>
         <fieldset>
-          <legend className="mb-2 text-sm font-medium">What happened?</legend>
+          <legend className="mb-2 text-sm font-medium">Type</legend>
           <div className="grid grid-cols-2 gap-2">
             <button type="button" aria-pressed={mode === "lend"} onClick={() => setMode("lend")}
-              className={`btn-ghost ${mode === "lend" ? "!border-accent !bg-accent/10 !text-accent" : ""}`}>I lent money</button>
+              className={`btn-ghost ${mode === "lend" ? "!border-accent !bg-accent/10 !text-accent" : ""}`}>I lent</button>
             <button type="button" aria-pressed={mode === "borrow"} onClick={() => setMode("borrow")}
-              className={`btn-ghost ${mode === "borrow" ? "!border-accent !bg-accent/10 !text-accent" : ""}`}>I borrowed money</button>
+              className={`btn-ghost ${mode === "borrow" ? "!border-accent !bg-accent/10 !text-accent" : ""}`}>I borrowed</button>
           </div>
         </fieldset>
         <datalist id="lending-friend-suggestions">
@@ -86,7 +86,7 @@ export default function LendingForm({ onClose }: { onClose: () => void }) {
           {err("amount") && <span role="alert" className="mt-1 block text-xs text-red-300">{err("amount")}</span>}</label>
         <label className="block"><span className="mb-1 block text-sm font-medium">Note (optional)</span>
           <input className="input" value={note} maxLength={120} onChange={(event) => setNote(event.target.value)} placeholder="What was it for?" /></label>
-        <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-line bg-ink p-3">
+        <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-line bg-black/30 p-3">
           <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" checked={opening} onChange={(event) => setOpening(event.target.checked)} />
           <span className="text-sm"><span className="block font-medium">{mode === "lend" ? "They already owed me before I started using Ledgerly" : "I already owed this before I started using Ledgerly"}</span>
             <span className="block text-xs leading-relaxed text-mute">Tracked as a balance only. It won't change your account balance or this month's spending, so you can record payments against it later.</span></span>

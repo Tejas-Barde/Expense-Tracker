@@ -138,7 +138,7 @@ export default function Expenses() {
   return (
     <div className="min-w-0 space-y-4">
       <header className="flex items-center justify-between gap-3">
-        <div><h2 className="text-xl font-bold">Transactions</h2><p className="text-sm text-mute">Search, edit or delete anything you have recorded.</p></div>
+        <div><h2 className="text-xl font-bold">Transactions</h2><p className="text-sm text-mute">Search, filter and manage your transactions.</p></div>
         <button type="button" className="btn-ghost shrink-0" aria-pressed={selectionMode}
           onClick={() => selectionMode ? clearSelection() : setSelectionMode(true)}>
           {selectionMode ? "Done" : "Select"}
@@ -148,8 +148,8 @@ export default function Expenses() {
         <button type="button" className="flex min-h-14 w-full items-center justify-between gap-3 px-4 text-left"
           aria-expanded={showPreviousMonth} onClick={() => setShowPreviousMonth((visible) => !visible)}>
           <div>
-            <h2 className="font-semibold">{previousMonthLabel} summary</h2>
-            <p className="text-xs text-mute">See how last month went</p>
+            <h2 className="font-semibold">{previousMonthLabel} overview</h2>
+            <p className="text-xs text-mute">Last month at a glance</p>
           </div>
           <span className="text-mute">{showPreviousMonth ? "Hide" : "Show"}</span>
         </button>
@@ -197,7 +197,7 @@ export default function Expenses() {
         <section key={day} className="min-w-0">
           <h3 className="mb-2 flex items-baseline justify-between gap-3 px-1 text-xs font-medium uppercase tracking-wide text-mute">
             <span>{day}</span>
-            <span className="normal-case tracking-normal">Your spend {money(items.reduce((sum, expense) => sum + categorySpend(expense, finance), 0))}</span>
+            <span className="normal-case tracking-normal">Personal spend {money(items.reduce((sum, expense) => sum + categorySpend(expense, finance), 0))}</span>
           </h3>
           <div className="space-y-2">{items.map((expense) => {
             const category = cat(expense.categoryId);
@@ -224,14 +224,14 @@ export default function Expenses() {
                   <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-mute">
                     <span>{category?.name ?? "Uncategorised"}</span><span aria-hidden="true">·</span><span>{timeTag(expense.timestamp)}</span>
                     {friendPaid && <span className="rounded-full bg-red-400/10 px-2 py-0.5 text-red-300">
-                      Paid by {friendPaid.friend || "someone else"} · you owe {money(Math.max(friendPaid.amount - (friendPaid.repaid ?? 0), 0))}
+                      Paid by {friendPaid.friend || "someone else"} · payable {money(Math.max(friendPaid.amount - (friendPaid.repaid ?? 0), 0))}
                     </span>}
                     {sharedLoans.length > 0 && <span className="rounded-full bg-emerald-400/10 px-2 py-0.5 text-emerald-300">
-                      Your share {money(categorySpend(expense, finance))} · {money(friendsOwedAmount)} to receive
+                      Your share {money(categorySpend(expense, finance))} · {money(friendsOwedAmount)} receivable
                     </span>}
                     {borrowing && <span className="rounded-full bg-violet-400/10 px-2 py-0.5 text-violet-300">Borrowed from {borrowing.lender}</span>}
                     {emiTag && <span className="rounded-full bg-sky-400/10 px-2 py-0.5 text-sky-300">{emiTag}</span>}
-                    {settlement && <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-amber-300">{received ? "Payment received" : "Payment made"}</span>}
+                    {settlement && <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-amber-300">{received ? "Receipt" : "Payment"}</span>}
                   </p>
                 </div>
                 {!selectionMode && (
@@ -264,7 +264,7 @@ export default function Expenses() {
       {confirmIds && <Modal title={confirmIds.length === 1 ? "Delete transaction?" : `Delete ${confirmIds.length} transactions?`}
         onClose={() => { if (!deleteMutation.isPending) setConfirmIds(null); }}>
         <div className="space-y-4">
-          <div className="rounded-xl border border-line bg-ink p-4">
+          <div className="rounded-xl border border-line bg-black/30 p-4">
             <p className="text-sm text-mute">{confirmIds.length === 1 ? "This transaction will be deleted." : "These transactions will be deleted."}</p>
             <p className="mt-1 text-2xl font-bold">{confirmIds.length} {confirmIds.length === 1 ? "transaction" : "transactions"}</p>
             <p className="text-sm text-mute">Total: {money(confirmTotal)}</p>
@@ -278,7 +278,7 @@ export default function Expenses() {
               {confirmExpenses.length > 5 && <li className="text-xs text-mute">and {confirmExpenses.length - 5} more…</li>}
             </ul>}
           </div>
-          <p className="text-sm text-mute">Linked balances, receivables and trip entries are removed with it. You can undo this right after deleting.</p>
+          <p className="text-sm text-mute">Linked balances, receivables and trip entries are removed with it. You can undo this straight afterwards.</p>
           <div className="grid grid-cols-2 gap-3">
             <button type="button" className="btn-ghost w-full" disabled={deleteMutation.isPending} onClick={() => setConfirmIds(null)}>Cancel</button>
             <button type="button" className="min-h-11 rounded-lg bg-red-500 px-4 font-semibold text-white hover:bg-red-600 disabled:opacity-50"

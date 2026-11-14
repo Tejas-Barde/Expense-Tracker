@@ -22,19 +22,19 @@ export default function Modal({ title, onClose, children, footer }: { title: str
   }, []);
 
   return (
-    <div role="presentation" className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-4" onClick={onClose}>
+    <div role="presentation" className="backdrop-in fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-black/70 backdrop-blur-sm sm:items-center sm:p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-labelledby={titleId}
-        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-panel shadow-2xl sm:max-w-md sm:rounded-2xl"
+        className="dialog-in glass-strong flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl sm:max-w-md sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}>
         <div className="shrink-0 px-5 pt-3 sm:pt-5">
-          <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-line sm:hidden" aria-hidden="true" />
+          <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/20 sm:hidden" aria-hidden="true" />
           <div className="mb-3 flex items-center justify-between gap-3">
-            <h2 id={titleId} className="min-w-0 truncate text-lg font-bold">{title}</h2>
-            <button type="button" onClick={onClose} aria-label="Close dialog" className="-mr-2 grid size-11 shrink-0 place-items-center rounded-lg text-mute hover:bg-ink hover:text-text">✕</button>
+            <h2 id={titleId} className="min-w-0 truncate text-lg font-bold tracking-tight">{title}</h2>
+            <button type="button" onClick={onClose} aria-label="Close" className="-mr-2 grid size-10 shrink-0 place-items-center rounded-full text-mute transition hover:bg-white/10 hover:text-text">✕</button>
           </div>
         </div>
         <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 ${footer ? "pb-4" : "pb-[calc(1.25rem+env(safe-area-inset-bottom))]"}`}>{children}</div>
-        {footer && <div className="shrink-0 border-t border-line bg-panel px-5 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]">{footer}</div>}
+        {footer && <div className="shrink-0 border-t border-white/10 bg-black/20 px-5 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]">{footer}</div>}
       </div>
     </div>
   );

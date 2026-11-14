@@ -54,7 +54,7 @@ export default function Trips() {
   return (
     <div className="min-w-0 space-y-4">
       <header className="flex items-center justify-between gap-3">
-        <div><h1 className="text-xl font-bold">Trips</h1><p className="text-sm text-mute">Trip spending is kept apart from your everyday categories.</p></div>
+        <div><h1 className="text-xl font-bold">Trips</h1><p className="text-sm text-mute">Trip expenses are tracked separately from everyday categories.</p></div>
         <button type="button" className="btn-ghost shrink-0" onClick={() => setCreating((value) => !value)}>
           {creating ? "Cancel" : "New trip"}
         </button>
@@ -91,7 +91,7 @@ export default function Trips() {
             <>
               <section className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div className="col-span-2 rounded-xl border border-line bg-panel p-4 sm:col-span-1">
-                  <p className="text-sm text-mute">Your trip share</p><p className="mt-1 text-3xl font-bold text-accent">{money(total)}</p>
+                  <p className="text-sm text-mute">Your share</p><p className="mt-1 text-3xl font-bold text-accent">{money(total)}</p>
                 </div>
                 <div className="rounded-xl border border-line bg-panel p-4">
                   <p className="text-sm text-mute">Expenses</p><p className="mt-1 text-2xl font-bold">{tripExpenses.length}</p>
@@ -127,7 +127,7 @@ export default function Trips() {
                     return (
                       <div key={category.$id}>
                         <div className="mb-1 flex justify-between gap-3 text-sm"><span className="truncate">{category.name}</span><span className="font-semibold">{money(category.total)}</span></div>
-                        <div className="h-2 overflow-hidden rounded bg-ink"><div className="h-full rounded bg-accent" style={{ width: `${pct}%` }} /></div>
+                        <div className="h-2 overflow-hidden rounded bg-black/30"><div className="h-full rounded bg-accent" style={{ width: `${pct}%` }} /></div>
                       </div>
                     );
                   })}</div>

@@ -116,7 +116,7 @@ export default function CategoriesManager({ onClose }: { onClose: () => void }) 
             <h3 className="text-sm font-medium">Your categories</h3>
             <p className="text-xs text-mute">{selected.length < 2 ? "Tick two or more to merge" : `${selected.length} selected`}</p>
           </div>
-          <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-ink">
+          <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-black/30">
             {visible.map((category) => {
               const count = counts[category.$id] ?? 0;
               const editing = editingId === category.$id;
@@ -166,7 +166,7 @@ export default function CategoriesManager({ onClose }: { onClose: () => void }) 
         )}
 
         {unused.length > 0 && picked.length < 2 && (
-          <section className="flex items-center justify-between gap-3 rounded-xl border border-line bg-ink p-3">
+          <section className="flex items-center justify-between gap-3 rounded-xl border border-line bg-black/30 p-3">
             <p className="min-w-0 text-sm text-mute"><span className="font-medium text-text">{unused.length} unused</span>: {unused.map((category) => category.name).join(", ")}</p>
             <button type="button" className="btn-ghost shrink-0 !min-h-10 disabled:opacity-50" disabled={busy} onClick={() => void cleanUp()}>Remove all</button>
           </section>
@@ -184,7 +184,7 @@ export default function CategoriesManager({ onClose }: { onClose: () => void }) 
               <div className="space-y-2">
                 {suggestions.map((suggestion) => (
                   <button key={suggestion.name} type="button" disabled={busy} onClick={() => void add(suggestion.name)}
-                    className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-line bg-ink px-3 py-2 text-left hover:border-accent disabled:opacity-50">
+                    className="flex min-h-12 w-full items-center gap-3 rounded-xl border border-line bg-black/30 px-3 py-2 text-left hover:border-accent disabled:opacity-50">
                     <span className="size-3 shrink-0 rounded-full" style={{ background: suggestion.color }} aria-hidden="true" />
                     <span className="min-w-0 flex-1"><span className="block text-sm font-medium">{suggestion.name}</span><span className="block text-xs text-mute">{suggestion.hint}</span></span>
                     <span className="text-lg text-accent" aria-hidden="true">+</span>
