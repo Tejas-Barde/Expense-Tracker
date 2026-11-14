@@ -77,10 +77,10 @@ export default function Emis() {
             {plan.stopped ? "Stopped" : progress.finished ? "Completed" : "Active"}
           </span>
         </div>
-        <div className="mt-3 h-2 overflow-hidden rounded bg-ink"><div className="h-2 rounded bg-emerald-500" style={{ width: `${pct}%` }} /></div>
+        <div className="mt-3 h-2 overflow-hidden rounded bg-black/30"><div className="h-2 rounded bg-emerald-500" style={{ width: `${pct}%` }} /></div>
         <p className="mt-1.5 flex justify-between gap-3 text-xs text-mute">
-          <span>{progress.paidCount} of {progress.totalCount} payments added</span>
-          <span>{progress.remaining > 0 ? `${money(progress.remaining)} still to pay` : "Nothing left to pay"}</span>
+          <span>{progress.paidCount} of {progress.totalCount} payments posted</span>
+          <span>{progress.remaining > 0 ? `${money(progress.remaining)} outstanding` : "Fully paid"}</span>
         </p>
         {progress.next && <p className="mt-2 text-sm">Next: <span className="font-medium">{money(progress.next.amount)}</span> <span className="text-mute">on {prettyDate(progress.next.due)}</span></p>}
         <div className="mt-3 flex flex-wrap gap-2">
@@ -89,7 +89,7 @@ export default function Emis() {
           <button type="button" className="min-h-10 rounded-lg px-3 text-sm text-mute hover:bg-red-500/10 hover:text-red-300" onClick={() => setDeleting(plan)}>Delete</button>
         </div>
         {isOpen && (
-          <ul className="mt-3 divide-y divide-line rounded-lg border border-line bg-ink text-sm">
+          <ul className="mt-3 divide-y divide-line rounded-lg border border-line bg-black/30 text-sm">
             {plan.upfront && (() => {
               const u = plan.upfront;
               const state = u.cancelled ? "Cancelled" : u.expenseId ? (existing.has(u.expenseId) ? "Added" : "Deleted") : u.date <= today ? "Due" : "Upcoming";
@@ -113,21 +113,21 @@ export default function Emis() {
   return (
     <div className="min-w-0 space-y-4">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div><h2 className="text-xl font-bold">EMIs</h2><p className="text-sm text-mute">Things you are paying off in monthly installments.</p></div>
-        <button className="btn w-full shrink-0 sm:w-auto" onClick={() => setAdding(true)}>Add an EMI</button>
+        <div><h2 className="text-xl font-bold">EMIs</h2><p className="text-sm text-mute">Installment plans and upcoming payments.</p></div>
+        <button className="btn w-full shrink-0 sm:w-auto" onClick={() => setAdding(true)}>New EMI</button>
       </header>
 
       {emis.length > 0 && (
         <section className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-line bg-panel p-4"><p className="text-sm text-mute">Still to pay</p><p className="mt-1 text-xl font-bold">{money(totalRemaining)}</p><p className="text-xs text-mute">{active.length} active EMI{active.length === 1 ? "" : "s"}</p></div>
-          <div className="rounded-xl border border-line bg-panel p-4"><p className="text-sm text-mute">Due later this month</p><p className="mt-1 text-xl font-bold">{money(later.total)}</p><p className="text-xs text-mute">{later.count} payment{later.count === 1 ? "" : "s"}</p></div>
+          <div className="rounded-xl border border-line bg-panel p-4"><p className="text-sm text-mute">Outstanding</p><p className="mt-1 text-xl font-bold">{money(totalRemaining)}</p><p className="text-xs text-mute">{active.length} active EMI{active.length === 1 ? "" : "s"}</p></div>
+          <div className="rounded-xl border border-line bg-panel p-4"><p className="text-sm text-mute">Due this month</p><p className="mt-1 text-xl font-bold">{money(later.total)}</p><p className="text-xs text-mute">{later.count} payment{later.count === 1 ? "" : "s"}</p></div>
         </section>
       )}
 
       {emis.length === 0 ? (
         <section className="rounded-xl border border-line bg-panel p-8 text-center">
           <p className="font-semibold">No EMIs yet</p>
-          <p className="mx-auto mt-1 max-w-sm text-sm text-mute">Bought something in installments? Add it once and each month's payment is added to your transactions on its due date.</p>
+          <p className="mx-auto mt-1 max-w-sm text-sm text-mute">Bought something on installments? Add it once and each payment is posted to your transactions on its due date.</p>
           <button className="btn mt-4" onClick={() => setAdding(true)}>Add your first EMI</button>
         </section>
       ) : (

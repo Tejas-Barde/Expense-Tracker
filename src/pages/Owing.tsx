@@ -84,13 +84,13 @@ export default function Owing() {
   return (
     <div className="min-w-0 space-y-4">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div><h2 className="text-xl font-bold">Balances</h2><p className="text-sm text-mute">See who owes you and who you owe, and record payments.</p></div>
-        <button className="btn w-full shrink-0 sm:w-auto" onClick={() => setShowForm(true)}>Record loan or borrowing</button>
+        <div><h2 className="text-xl font-bold">Balances</h2><p className="text-sm text-mute">What you're owed and what you owe, by person.</p></div>
+        <button className="btn w-full shrink-0 sm:w-auto" onClick={() => setShowForm(true)}>Add entry</button>
       </header>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Summary title="Others owe you" amount={outstanding} prominent
+        <Summary title="Receivable" amount={outstanding} prominent
           suffix={finance.loans.length ? "Money you lent, plus your share of costs you paid for others" : "Nobody owes you anything"} />
-        <Summary title="You owe others" amount={totalPayable} negative={totalPayable > 0}
+        <Summary title="Payable" amount={totalPayable} negative={totalPayable > 0}
           suffix={totalPayable > 0
             ? [borrowedOutstanding > 0 ? `${money(borrowedOutstanding)} borrowed` : "", totalOwedToFriends > 0 ? `${money(totalOwedToFriends)} for expenses others paid` : ""].filter(Boolean).join(" + ")
             : "You do not owe anyone"} />
@@ -114,7 +114,7 @@ export default function Owing() {
               const key = friendNameKey(balance.name);
               const amount = Number(settlementAmounts[key] ?? "");
               return (
-                <div key={key} className="rounded-lg bg-ink p-3">
+                <div key={key} className="rounded-lg bg-black/30 p-3">
                   <div className="flex items-center justify-between gap-3">
                     <span className="truncate font-medium">{balance.name}</span>
                     <span className={`shrink-0 text-sm font-semibold ${net > 0 ? "text-emerald-400" : net < 0 ? "text-red-300" : "text-mute"}`}>
@@ -140,12 +140,12 @@ export default function Owing() {
                         <button className="btn-ghost disabled:opacity-40"
                           disabled={settlementMutation.isPending || amount <= 0 || amount > Math.abs(net)}
                           onClick={async () => {
-                            if (!(await confirm({ title: "Record this payment?", message: `You paid ${balance.name} ${money(amount)}. It will reduce what you owe and come out of your balance.`, confirmLabel: "Record payment" }))) return;
+                            if (!(await confirm({ title: "Record payment?", message: `You paid ${balance.name} ${money(amount)}. It will reduce what you owe and come out of your balance.`, confirmLabel: "Record payment" }))) return;
                             settlementMutation.mutate(
                               { friend: balance.name, direction: "to_friend", amount },
                               { onSuccess: () => setSettlementAmounts({ ...settlementAmounts, [key]: "" }) },
                             );
-                          }}>I paid them</button>
+                          }}>Record payment</button>
                       )}
                       {net > 0 && (
                         <button className="btn disabled:opacity-40"
@@ -156,7 +156,7 @@ export default function Owing() {
                               { friend: balance.name, direction: "from_friend", amount },
                               { onSuccess: () => setSettlementAmounts({ ...settlementAmounts, [key]: "" }) },
                             );
-                          }}>They paid me</button>
+                          }}>Record receipt</button>
                       )}
                     </div>
                   )}
@@ -169,8 +169,8 @@ export default function Owing() {
       {debtsToFriends.length > 0 && (
         <section className="space-y-3">
           <div>
-            <h3 className="font-semibold">Shared expenses you owe</h3>
-            <p className="text-xs text-mute">Expenses someone else paid for you</p>
+            <h3 className="font-semibold">Owed for shared expenses</h3>
+            <p className="text-xs text-mute">Paid on your behalf</p>
           </div>
           {debtsToFriends.map((debt) => {
             const due = Math.max(debt.amount - (debt.repaid ?? 0), 0);

@@ -104,7 +104,7 @@ export default function EmiForm({ onClose }: { onClose: () => void }) {
     if (dueNow.length) {
       const total = dueNow.reduce((sum, item) => sum + item.amount, 0);
       const ok = await confirm({
-        title: "Add payments that are already due?",
+        title: "Post payments already due?",
         message: `${dueNow.length} payment${dueNow.length === 1 ? "" : "s"} totalling ${money(total)} fall on or before today, so ${dueNow.length === 1 ? "it" : "they"} will be added to your transactions now, dated on the due ${dueNow.length === 1 ? "date" : "dates"}.`,
         confirmLabel: "Create EMI",
       });
@@ -126,13 +126,13 @@ export default function EmiForm({ onClose }: { onClose: () => void }) {
   const hasEdits = Object.keys(overrides).length > 0;
 
   return (
-    <Modal title="Add an EMI" onClose={onClose} footer={
+    <Modal title="New EMI" onClose={onClose} footer={
       <button className="btn w-full disabled:opacity-40" type="submit" form="emi-form" disabled={m.isPending}>{m.isPending ? "Creating…" : "Create EMI"}</button>
     }>
       <form id="emi-form" className="space-y-4" noValidate onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        <p className="text-xs leading-relaxed text-mute">Each monthly payment is added to your transactions on its due date, in the category you choose. It counts in that month's spending and comes out of that month's account balance.</p>
+        <p className="text-xs leading-relaxed text-mute">Each payment is posted as a transaction on its due date, in the category you choose.</p>
 
-        <Field label="What did you buy?" error={show("name")}>
+        <Field label="Item" error={show("name")}>
           <input className="input" value={name} maxLength={60} placeholder="e.g. Trimmer" autoComplete="off" autoFocus aria-invalid={!!show("name")} onChange={(e) => onName(e.target.value)} />
         </Field>
 
@@ -143,7 +143,7 @@ export default function EmiForm({ onClose }: { onClose: () => void }) {
               const active = categoryId === category.$id;
               return (
                 <button key={category.$id} type="button" role="radio" aria-checked={active}
-                  className={`flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm ${active ? "border-accent bg-accent/10 font-medium text-text" : "border-line bg-ink text-mute hover:text-text"}`}
+                  className={`flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm ${active ? "border-accent bg-accent/10 font-medium text-text" : "border-line bg-black/30 text-mute hover:text-text"}`}
                   onClick={() => { categoryTouched.current = true; setCategoryId(category.$id); }}>
                   <span className="size-2.5 shrink-0 rounded-full" style={{ background: category.color }} aria-hidden="true" />{category.name}
                 </button>
@@ -154,10 +154,10 @@ export default function EmiForm({ onClose }: { onClose: () => void }) {
         </fieldset>
 
         <fieldset>
-          <legend className="mb-1 text-sm font-medium">What do you know?</legend>
+          <legend className="mb-1 text-sm font-medium">Enter by</legend>
           <div className="grid grid-cols-2 gap-2">
-            <button type="button" aria-pressed={mode === "emi"} className={`min-h-11 rounded-lg border px-2 text-sm ${mode === "emi" ? "border-accent bg-accent/10 font-medium text-accent" : "border-line bg-ink text-mute"}`} onClick={() => setMode("emi")}>The monthly EMI</button>
-            <button type="button" aria-pressed={mode === "price"} className={`min-h-11 rounded-lg border px-2 text-sm ${mode === "price" ? "border-accent bg-accent/10 font-medium text-accent" : "border-line bg-ink text-mute"}`} onClick={() => setMode("price")}>The price and interest</button>
+            <button type="button" aria-pressed={mode === "emi"} className={`min-h-11 rounded-lg border px-2 text-sm ${mode === "emi" ? "border-accent bg-accent/10 font-medium text-accent" : "border-line bg-black/30 text-mute"}`} onClick={() => setMode("emi")}>Monthly EMI</button>
+            <button type="button" aria-pressed={mode === "price"} className={`min-h-11 rounded-lg border px-2 text-sm ${mode === "price" ? "border-accent bg-accent/10 font-medium text-accent" : "border-line bg-black/30 text-mute"}`} onClick={() => setMode("price")}>Price and rate</button>
           </div>
         </fieldset>
 
@@ -180,7 +180,7 @@ export default function EmiForm({ onClose }: { onClose: () => void }) {
           <div className="flex flex-wrap items-center gap-2">
             {[3, 6, 12, 24].map((value) => (
               <button key={value} type="button" aria-pressed={months === String(value)}
-                className={`min-h-11 min-w-12 rounded-full border px-3 text-sm ${months === String(value) ? "border-accent bg-accent/10 font-medium text-text" : "border-line bg-ink text-mute"}`} onClick={() => setMonths(String(value))}>{value}</button>
+                className={`min-h-11 min-w-12 rounded-full border px-3 text-sm ${months === String(value) ? "border-accent bg-accent/10 font-medium text-text" : "border-line bg-black/30 text-mute"}`} onClick={() => setMonths(String(value))}>{value}</button>
             ))}
             <input className="input !w-24" type="number" min="1" max={MAX_MONTHS} inputMode="numeric" aria-label="Number of months" value={months} aria-invalid={!!show("months")} onChange={(e) => setMonths(e.target.value)} />
           </div>
@@ -205,7 +205,7 @@ export default function EmiForm({ onClose }: { onClose: () => void }) {
         </div>
 
         {schedule && (
-          <section className="space-y-3 rounded-xl border border-line bg-ink p-3" aria-label="Payment schedule">
+          <section className="space-y-3 rounded-xl border border-line bg-black/30 p-3" aria-label="Schedule">
             <div className="flex items-baseline justify-between gap-3">
               <h3 className="text-sm font-medium">Payment schedule</h3>
               {hasEdits && <button type="button" className="min-h-9 text-xs font-medium text-accent" onClick={() => setEdits({ key: "", values: {} })}>Reset amounts</button>}

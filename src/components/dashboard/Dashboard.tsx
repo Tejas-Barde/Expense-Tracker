@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { Link, useOutletContext } from "react-router-dom";
 import { toast } from "sonner";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Legend, LineChart, Line, CartesianGrid } from "recharts";
 import { useData } from "../../lib/hooks";
@@ -8,16 +8,23 @@ import { accountCashFlow, categorySpend, friendBalances } from "../../lib/servic
 import { isSystemCategory } from "../../lib/services/categories";
 import { standaloneCashFlow, summarizeMonth } from "../../lib/summary";
 import { emiDueLaterThisMonth } from "../../lib/services/emis";
+import { buildSavings } from "../../lib/savingsView";
+import CountUp from "../CountUp";
+import InfoTip from "../InfoTip";
 
-const Card = ({ title, children, className = "" }: { title: string; children: React.ReactNode; className?: string }) => (
-  <section className={`min-w-0 overflow-hidden rounded-xl border border-line bg-panel p-4 ${className}`}>
-    <h3 className="mb-2 truncate text-sm text-mute">{title}</h3>{children}
+const Card = ({ title, tip: info, children, className = "", glow = false }: { title: ReactNode; tip?: ReactNode; children: ReactNode; className?: string; glow?: boolean }) => (
+  <section className={`lift min-w-0 rounded-2xl border border-line bg-panel p-4 ${glow ? "glow-card" : ""} ${className}`}>
+    <h3 className="mb-2 flex items-center gap-1.5 text-[13px] text-mute"><span className="truncate">{title}</span>{info && <InfoTip>{info}</InfoTip>}</h3>
+    <div className="relative">{children}</div>
   </section>
 );
-const tip = { contentStyle: { background: "#151c2c", color: "#edf2ff", border: "1px solid #29334a", borderRadius: 8 }, itemStyle: { color: "#edf2ff" }, labelStyle: { color: "#edf2ff" } };
+const GREEN = "#3ee6a1", GRID = "rgba(255,255,255,0.08)", AXIS = "#8ea499";
+const tooltip = { contentStyle: { background: "rgba(8,17,13,.92)", color: "#eaf4ee", border: "1px solid rgba(255,255,255,.12)", borderRadius: 12, backdropFilter: "blur(12px)" }, itemStyle: { color: "#eaf4ee" }, labelStyle: { color: "#eaf4ee" } };
+const signed = (n: number) => `${n < 0 ? "−" : ""}${money(Math.abs(n))}`;
 
 export default function Dashboard({ month }: { month?: Date }) {
-  const { categories, expenses, budget, finance, trips, emis, loading } = useData(month);
+  const { categories, expenses, budget, budgets, savingsSettings, finance, trips, emis, loading } = useData(month);
+  const outlet = useOutletContext<{ openSavings?: () => void } | undefined>();
   const dayKey = new Date().toDateString();
   // Stable between renders (so the numbers below are only recomputed when something changes), but still rolls over at midnight.
   const now = useMemo(() => month ?? new Date(), [month, dayKey]);
@@ -28,160 +35,161 @@ export default function Dashboard({ month }: { month?: Date }) {
   const d = useMemo(() => {
     const summary = summarizeMonth(expenses, finance, trips, mk);
     const monthExpenses = summary.expensesInMonth;
-    const { byCategory: byCat, tripSpent, categorizedSpent: effective, cashSpent: actual, reconciliation, mismatch, unrecorded } = summary;
+    const { byCategory: byCat, tripSpent, categorizedSpent: personal, cashSpent: outflow, reconciliation, mismatch, unrecorded } = summary;
     const sameDay = (iso: string) => new Date(iso).toDateString() === now.toDateString();
-    const todayEffective = monthExpenses.filter((expense) => sameDay(expense.timestamp)).reduce((sum, expense) => sum + categorySpend(expense, finance), 0);
+    const todayPersonal = monthExpenses.filter((expense) => sameDay(expense.timestamp)).reduce((sum, expense) => sum + categorySpend(expense, finance), 0);
     const rows = [
       ...categories.filter((c) => !isSystemCategory(c)).map((c) => ({ ...c, spent: byCat[c.$id] ?? 0, budget: budget?.limits[c.$id] ?? 0 })),
-      { $id: "__trip__", userId: "", name: "Trip", color: "#a78bfa", isDefault: false, spent: tripSpent, budget: 0 },
+      { $id: "__trip__", userId: "", name: "Trips", color: "#a78bfa", isDefault: false, spent: tripSpent, budget: 0 },
     ];
     const balances = friendBalances(finance);
     const receivable = balances.reduce((sum, row) => sum + row.theyOweYou, 0);
     const payable = balances.reduce((sum, row) => sum + row.youOweThem, 0);
-    let cashCum = 0, effectiveCum = 0;
+    let cashCum = 0, personalCum = 0;
     const trend = Array.from({ length: isPastMonth ? daysInMonth : now.getDate() }, (_, i) => {
       const day = monthExpenses.filter((e) => new Date(e.timestamp).getDate() === i + 1);
       cashCum += day.reduce((s, e) => s + accountCashFlow(e, finance), 0)
         + standaloneCashFlow(finance, (iso) => monthKey(new Date(iso)) === mk && new Date(iso).getDate() === i + 1);
-      effectiveCum += day.reduce((s, e) => s + categorySpend(e, finance), 0);
-      return { day: i + 1, actual: Math.round(cashCum * 100) / 100, effective: Math.round(effectiveCum * 100) / 100 };
+      personalCum += day.reduce((s, e) => s + categorySpend(e, finance), 0);
+      return { day: i + 1, personal: Math.round(personalCum * 100) / 100, outflow: Math.round(cashCum * 100) / 100 };
     });
-    return { actual, effective, tripSpent, reconciliation, mismatch, unrecorded, todayEffective, rows, receivable, payable, net: receivable - payable, trend,
+    return { outflow, personal, tripSpent, reconciliation, mismatch, unrecorded, todayPersonal, rows, receivable, payable, net: receivable - payable, trend,
       top: [...rows].sort((a, b) => b.spent - a.spent)[0] };
   }, [expenses, categories, budget, finance, trips, mk, isPastMonth, daysInMonth, now]);
 
+  const savings = useMemo(() => buildSavings({ expenses, finance, trips, budgets, settings: savingsSettings, currentMonth: monthKey() }), [expenses, finance, trips, budgets, savingsSettings]);
   const monthEnd = month ? new Date(month.getFullYear(), month.getMonth() + 1, 0) : now;
   const total = budget?.total ?? 0;
-  // Budgets and daily limits are about your own spending, so they use the effective figure.
-  const p = pace(total, d.effective, monthEnd);
-  const pct = total ? (d.effective / total) * 100 : 0;
-  const savings = Math.max(budget?.savings ?? 0, 0);
-  const salaryAllocationLeft = finance.salary - total - savings;
-  // Salary remaining follows your bank balance, so it uses what actually left the account.
-  const salaryRemaining = finance.salary - d.actual - savings;
-  // The daily limit respects both your budget and the money actually left in your account, whichever is lower.
-  // EMI payments still due later this month will leave the account and count as spending, so the limit sets them aside first.
+  const setAside = Math.max(budget?.savings ?? 0, 0);
+  const salary = isPastMonth ? (budget?.salary ?? finance.salary) : finance.salary;
+  // Remaining salary follows the bank balance: salary, minus cash outflow, minus what has been moved to the savings account.
+  const remaining = salary - d.outflow - setAside;
   const emiLater = isPastMonth ? { total: 0, count: 0 } : emiDueLaterThisMonth(emis, now);
   const limit = isPastMonth ? null : suggestedDailyLimit({
-    budgetLeft: total > 0 ? total - d.effective - emiLater.total : null,
-    accountLeft: finance.salary > 0 ? salaryRemaining - emiLater.total : null,
+    budgetLeft: total > 0 ? total - d.personal - emiLater.total : null,
+    accountLeft: finance.salary > 0 ? remaining - emiLater.total : null,
   }, now);
+  const p = pace(total, d.personal, monthEnd);
+  const pct = total ? (d.personal / total) * 100 : 0;
   const shares = d.rows.filter((r) => r.spent > 0).sort((a, b) => b.spent - a.spent);
   const rec = d.reconciliation;
   const bridge = [
-    { label: "Paid for others or lent", note: "Cash out that isn't your spending. Others owe it back.", sign: "−", value: rec.receivableAdded },
-    { label: "Paid back to you", note: "Money returning from what you paid for others.", sign: "+", value: rec.receivableCollected },
-    { label: "Paid by others or borrowed", note: "Your spending that didn't leave your account. You owe it.", sign: "+", value: rec.payableAdded },
-    { label: "You paid back", note: "Cash out that clears what you owed, not new spending.", sign: "−", value: rec.payableSettled },
+    { label: "Receivables created", sign: "−", value: rec.receivableAdded, tip: "Money you lent, or the shares of costs you paid for others. It left your account but isn't your spending." },
+    { label: "Receivables collected", sign: "+", value: rec.receivableCollected, tip: "Money others paid back to you." },
+    { label: "Payables created", sign: "+", value: rec.payableAdded, tip: "Your spending that someone else paid for, or that you paid with borrowed money. It didn't leave your account." },
+    { label: "Payables settled", sign: "−", value: rec.payableSettled, tip: "Repayments you made. Cash out, but not new spending." },
   ].filter((row) => row.value > 0.004);
   useEffect(() => { if (!isPastMonth && pct > 90 && !warned.current) { warned.current = true; toast.warning(`You've used ${pct.toFixed(0)}% of this month's budget`); } }, [pct, isPastMonth]);
-  if (loading) return <p className="text-mute" role="status">Loading your overview…</p>;
+  if (loading) return <div className="space-y-4" role="status" aria-label="Loading"><div className="grid gap-3 sm:grid-cols-2"><div className="skeleton h-44" /><div className="skeleton h-44" /></div><div className="skeleton h-48" /><div className="grid grid-cols-2 gap-3 lg:grid-cols-5"><div className="skeleton h-28" /><div className="skeleton h-28" /><div className="skeleton h-28" /><div className="skeleton h-28" /><div className="skeleton h-28 col-span-2 lg:col-span-1" /></div></div>;
+
+  const pastLeftover = salary > 0 ? salary - d.outflow - setAside : 0;
 
   return (
-    <div className="min-w-0 space-y-4">
-      {/* The two numbers that matter, side by side */}
-      <section className="grid gap-3 sm:grid-cols-2" aria-label="Spending this month">
-        <div className="min-w-0 rounded-xl border border-accent/40 bg-panel p-5">
-          <p className="text-sm text-mute">{isPastMonth ? "Your spending that month" : "Your spending this month"}</p>
-          <p className="mt-1 text-4xl font-bold tracking-tight text-accent">{money(d.effective)}</p>
-          <p className="mt-1 text-xs leading-relaxed text-mute">What you would have spent if you had paid for everything yourself. This is what categories and budgets use.</p>
-          {total > 0 && <>
-            <div className="mt-3 h-2 overflow-hidden rounded bg-ink"><div className={`h-2 rounded ${barColor(pct)}`} style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }} /></div>
-            <p className="mt-1.5 flex justify-between gap-3 text-xs text-mute"><span>{money(d.effective)} of {money(total)} budget</span><span className={p.cls}>{p.label}</span></p>
-          </>}
-        </div>
-        <div className="min-w-0 rounded-xl border border-line bg-panel p-5">
-          <p className="text-sm text-mute">{isPastMonth ? "Left your account that month" : "Left your account this month"}</p>
-          <p className="mt-1 text-4xl font-bold tracking-tight">{money(d.actual)}</p>
-          <p className="mt-1 text-xs leading-relaxed text-mute">Actual money that moved through your bank. Money borrowed or paid back to you counts here, but is not spending.</p>
-          <p className="mt-3 flex items-baseline justify-between gap-3 border-t border-line pt-3 text-sm">
-            <span className="text-mute">Salary remaining</span>
-            <span className={`font-semibold ${salaryRemaining < 0 ? "text-red-300" : "text-text"}`}>
-              {finance.salary ? `${salaryRemaining < 0 ? "−" : ""}${money(Math.abs(salaryRemaining))}` : "Add your salary"}
-            </span>
-          </p>
-        </div>
+    <div className="stagger min-w-0 space-y-4">
+      <section className="grid gap-3 sm:grid-cols-2" aria-label="Spending summary">
+        <Card glow title={isPastMonth ? "Personal spend" : "Personal spend this month"} className="p-5"
+          tip="Your own share of everything: what you'd have spent had you paid for it all yourself. Categories, budgets and the daily limit all use this figure.">
+          <p className="text-4xl font-bold tracking-tight text-accent"><CountUp value={d.personal} /></p>
+          {total > 0 ? <>
+            <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/10"><div className={`h-full rounded-full transition-[width] duration-700 ${barColor(pct)}`} style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }} /></div>
+            <p className="mt-2 flex justify-between gap-3 text-xs text-mute"><span className="num">{money(d.personal)} of {money(total)} budget</span><span className={p.cls}>{p.label}</span></p>
+          </> : <p className="mt-3 text-xs text-mute">No spending limit set. <span className="text-accent">Budget & salary</span> lets you add one.</p>}
+        </Card>
+        <Card title={isPastMonth ? "Cash outflow" : "Cash outflow this month"} className="p-5"
+          tip="Money that actually left your bank account, including loans and repayments, minus money that came in. It can differ from personal spend when you split costs or settle with people.">
+          <p className="text-4xl font-bold tracking-tight"><CountUp value={d.outflow} /></p>
+          <div className="mt-4 space-y-1.5 border-t border-white/10 pt-3 text-sm">
+            <p className="flex items-baseline justify-between gap-3"><span className="flex items-center gap-1.5 text-mute">Remaining salary
+              <InfoTip align="right">Salary minus cash outflow minus the money you've set aside for savings. Setting aside savings reduces it immediately.</InfoTip></span>
+              <span className={`text-lg font-bold ${remaining < 0 ? "text-red-300" : "text-text"}`}>{salary > 0 ? <CountUp value={remaining} format={signed} /> : "—"}</span></p>
+            {salary > 0 && <p className="text-[11px] leading-relaxed text-mute num">{money(salary)} salary − {money(d.outflow)} outflow − {money(setAside)} savings</p>}
+            {salary <= 0 && <p className="text-[11px] text-mute">Add your salary under Budget & salary.</p>}
+          </div>
+        </Card>
       </section>
 
-      {/* How the two numbers connect */}
-      <Card title="How the two numbers connect">
-        <dl className="space-y-2.5 text-sm">
-          <div className="flex items-baseline justify-between gap-3"><dt>Left your account</dt><dd className="font-medium">{money(d.actual)}</dd></div>
+      <Card title="Reconciliation" tip="How cash outflow becomes personal spend: remove what you lent or paid for others, add what others paid for you, and ignore repayments. The totals always tie out.">
+        <dl className="space-y-2 text-sm">
+          <div className="flex items-baseline justify-between gap-3"><dt>Cash outflow</dt><dd className="font-medium num">{money(d.outflow)}</dd></div>
           {bridge.map((row) => (
             <div key={row.label} className="flex items-baseline justify-between gap-3">
-              <dt className="min-w-0"><span className="block">{row.label}</span><span className="block text-xs text-mute">{row.note}</span></dt>
-              <dd className={`shrink-0 font-medium ${row.sign === "+" ? "text-emerald-300" : "text-red-300"}`}>{row.sign} {money(row.value)}</dd>
+              <dt className="flex items-center gap-1.5 text-mute">{row.label}<InfoTip>{row.tip}</InfoTip></dt>
+              <dd className={`shrink-0 font-medium num ${row.sign === "+" ? "text-emerald-300" : "text-red-300"}`}>{row.sign} {money(row.value)}</dd>
             </div>
           ))}
-          <div className="flex items-baseline justify-between gap-3 border-t border-line pt-2.5 font-semibold"><dt>Your spending</dt><dd className="text-accent">{money(d.effective)}</dd></div>
+          <div className="flex items-baseline justify-between gap-3 border-t border-white/10 pt-2.5 font-semibold"><dt>Personal spend</dt><dd className="text-accent num">{money(d.personal)}</dd></div>
         </dl>
-        {bridge.length === 0 && <p className="mt-3 text-xs text-mute">You paid for everything yourself this month, so both numbers match.</p>}
+        {bridge.length === 0 && <p className="mt-3 text-xs text-mute">Nothing was split, lent or borrowed, so both figures match.</p>}
         {(d.unrecorded.paid > 0.004 || d.unrecorded.received > 0.004) && (
-          <p className="mt-3 rounded-lg border border-line bg-ink p-2.5 text-xs leading-relaxed text-mute">
-            {[d.unrecorded.paid > 0.004 ? `${money(d.unrecorded.paid)} you paid back` : "", d.unrecorded.received > 0.004 ? `${money(d.unrecorded.received)} paid back to you` : ""].filter(Boolean).join(" and ")}{" "}
-            this month was marked as repaid without a payment transaction, so it is counted as money that left (or reached) your account.
+          <p className="mt-3 rounded-xl border border-line bg-black/20 p-2.5 text-xs leading-relaxed text-mute">
+            {[d.unrecorded.paid > 0.004 ? `${money(d.unrecorded.paid)} repaid` : "", d.unrecorded.received > 0.004 ? `${money(d.unrecorded.received)} received` : ""].filter(Boolean).join(" and ")} without a settlement entry. Counted as cash movement.
           </p>
         )}
         {Math.abs(d.mismatch) > 0.5 && (
-          <p role="status" className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/10 p-2.5 text-xs text-amber-200">
-            These don't add up exactly: {money(Math.abs(d.mismatch))} difference. Some older records may be incomplete.
-          </p>
+          <p role="status" className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 p-2.5 text-xs text-amber-200">A difference of {money(Math.abs(d.mismatch))} couldn't be reconciled. Some older records may be incomplete.</p>
         )}
-        <p className="mt-3 text-xs text-mute">
-          Change in what's owed to you this month: <span className="font-medium text-text">{rec.netChange > 0 ? "+" : rec.netChange < 0 ? "−" : ""}{money(Math.abs(rec.netChange))}</span>.
-          Your spending = left your account − that change.
-        </p>
       </Card>
 
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card title="Monthly salary"><p className="text-xl font-bold">{finance.salary ? money(finance.salary) : "Not set"}</p>
-          <p className="text-xs text-mute">Set under Budget and salary</p></Card>
-        <Card title={isPastMonth ? "Average per day" : "Suggested daily limit"}>
-          <p className="text-xl font-bold">{isPastMonth ? money(d.effective / daysInMonth) : limit ? money(limit.perDay) : "Not set"}</p>
-          <p className={`text-xs leading-relaxed ${limit && d.todayEffective > limit.perDay ? "text-red-300" : "text-mute"}`}>
-            {isPastMonth ? `${daysInMonth} days in month` : limit
-              ? `Today: ${money(d.todayEffective)} · ${limit.limitedBy === "account" ? "limited by what's left in your account" : "based on your budget"}${emiLater.count ? ` · after ${money(emiLater.total)} of EMIs due` : ""}`
-              : "Set a budget or salary to see this"}</p></Card>
-        <Card title="Planned savings"><p className="text-xl font-bold text-emerald-400">{money(savings)}</p>
-          <p className="text-xs text-mute">{finance.salary
-            ? salaryAllocationLeft >= 0 ? `${money(salaryAllocationLeft)} left to allocate` : `${money(Math.abs(salaryAllocationLeft))} over salary allocation`
-            : "Add salary to see allocation"}</p></Card>
-        <Card title="Trip spending"><p className="text-xl font-bold text-violet-300">{money(d.tripSpent)}</p>
-          <p className="text-xs text-mute">{d.top?.spent ? `Top category: ${d.top.name}` : "No spending yet"}</p></Card>
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-5" aria-label="Key figures">
+        <Card title="Monthly salary"><p className="text-xl font-bold"><CountUp value={salary} /></p><p className="mt-0.5 text-xs text-mute">{salary > 0 ? "Per month" : "Not set"}</p></Card>
+        <Card title={isPastMonth ? "Average per day" : "Daily limit"} tip={isPastMonth ? undefined : "The lower of your remaining budget and your remaining salary, divided by the days left this month. EMIs still due this month are set aside first."}>
+          <p className="text-xl font-bold">{isPastMonth ? <CountUp value={d.personal / daysInMonth} format={(n) => money(Math.round(n))} /> : limit ? <CountUp value={limit.perDay} format={(n) => money(Math.round(n))} /> : "—"}</p>
+          <p className={`mt-0.5 text-xs ${!isPastMonth && limit && d.todayPersonal > limit.perDay ? "text-red-300" : "text-mute"}`}>
+            {isPastMonth ? `${daysInMonth} days` : limit ? `Today ${money(d.todayPersonal)} · ${limit.limitedBy === "account" ? "by remaining salary" : "by budget"}${emiLater.count ? ` · ${money(emiLater.total)} EMIs due` : ""}` : "Set a budget or salary"}</p>
+        </Card>
+        {isPastMonth ? (
+          <>
+            <Card title="Savings set aside"><p className="text-xl font-bold text-accent"><CountUp value={setAside} /></p><p className="mt-0.5 text-xs text-mute">That month</p></Card>
+            <Card title="Month-end leftover" tip="Salary not spent that month. It joined your savings when the month closed."><p className={`text-xl font-bold ${pastLeftover < 0 ? "text-red-300" : ""}`}><CountUp value={pastLeftover} format={signed} /></p><p className="mt-0.5 text-xs text-mute">{pastLeftover < 0 ? "Overspent" : "Added to savings"}</p></Card>
+          </>
+        ) : (
+          <>
+            <Card glow title="Total savings" tip="Opening balance, plus everything you've set aside, plus the unspent salary left at the end of each completed month.">
+              <button type="button" className="block w-full text-left" onClick={() => outlet?.openSavings?.()} aria-label="Open savings">
+                <p className="text-xl font-bold text-accent"><CountUp value={savings.total} /></p>
+                <p className="mt-0.5 text-xs text-mute num">{money(savings.projectedTotal)} by month end</p>
+              </button>
+            </Card>
+            <Card title="Savings this month" tip="Money set aside this month. It's deducted from remaining salary straight away. Salary still unspent at month end is added to your total savings automatically.">
+              <p className="text-xl font-bold"><CountUp value={setAside} /></p>
+              <button type="button" className="mt-1 min-h-8 rounded-full text-xs font-semibold text-accent transition hover:underline" onClick={() => outlet?.openSavings?.()}>+ Add to savings</button>
+            </Card>
+          </>
+        )}
+        <Card title="Trip spend" className="col-span-2 lg:col-span-1"><p className="text-xl font-bold text-violet-300"><CountUp value={d.tripSpent} /></p><p className="mt-0.5 text-xs text-mute">{d.top?.spent ? `Top category: ${d.top.name}` : "No spending yet"}</p></Card>
       </section>
 
-      <Card title="Who owes whom, all time">
+      <Card title="Receivables & payables" tip="Across all time, grouped by person. Net is what others owe you minus what you owe.">
         <div className="grid grid-cols-3 gap-3">
-          <div><p className="text-xs text-mute">Others owe you</p><p className="text-lg font-bold text-emerald-400">{money(d.receivable)}</p></div>
-          <div><p className="text-xs text-mute">You owe others</p><p className="text-lg font-bold text-red-300">{money(d.payable)}</p></div>
-          <div><p className="text-xs text-mute">Net</p><p className={`text-lg font-bold ${d.net < 0 ? "text-red-300" : "text-emerald-400"}`}>{d.net < 0 ? "−" : ""}{money(Math.abs(d.net))}</p></div>
+          <div><p className="text-xs text-mute">Receivable</p><p className="text-lg font-bold text-emerald-400"><CountUp value={d.receivable} /></p></div>
+          <div><p className="text-xs text-mute">Payable</p><p className="text-lg font-bold text-red-300"><CountUp value={d.payable} /></p></div>
+          <div><p className="text-xs text-mute">Net</p><p className={`text-lg font-bold ${d.net < 0 ? "text-red-300" : "text-emerald-400"}`}><CountUp value={d.net} format={signed} /></p></div>
         </div>
-        <p className="mt-2 text-xs text-mute">{d.net > 0 ? "More is owed to you than you owe." : d.net < 0 ? "You owe more than is owed to you." : "Nothing outstanding overall."}{" "}
-          <Link to="/owing" className="font-medium text-accent">See who</Link></p>
+        <p className="mt-2 text-xs text-mute"><Link to="/owing" className="font-semibold text-accent hover:underline">View balances by person</Link></p>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Your spending by category">
-          {shares.length === 0 ? <p className="py-8 text-center text-sm text-mute">Add a transaction and your spending by category will show up here.</p> : (
+        <Card title="Spend by category">
+          {shares.length === 0 ? <p className="py-8 text-center text-sm text-mute">Your spending by category will appear here.</p> : (
             <div className="grid min-w-0 items-center gap-4 md:grid-cols-2">
               <div className="hidden min-w-0 md:block">
                 <ResponsiveContainer width="100%" height={220}><PieChart>
                   <Pie data={shares} dataKey="spent" nameKey="name" innerRadius={58} outerRadius={86} paddingAngle={2} stroke="none">
                     {shares.map((r) => <Cell key={r.$id} fill={r.color} />)}</Pie>
-                  <Tooltip {...tip} formatter={(v: number) => [money(v), "Spent"]} />
+                  <Tooltip {...tooltip} formatter={(v: number) => [money(v), "Spent"]} />
                 </PieChart></ResponsiveContainer>
               </div>
               <div className="min-w-0 space-y-3 md:max-h-[220px] md:overflow-y-auto md:overscroll-contain md:pr-2">
                 {shares.map((r) => {
-                  const share = (r.spent / (d.effective || 1)) * 100;
+                  const share = (r.spent / (d.personal || 1)) * 100;
                   return (
                     <div key={r.$id} className="min-w-0">
                       <div className="flex min-w-0 items-center justify-between gap-3 text-sm">
                         <span className="flex min-w-0 items-center gap-2"><span className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate">{r.name}</span></span>
-                        <span className="shrink-0 text-right"><span className="font-medium">{money(r.spent)}</span><span className="ml-2 text-xs text-mute">{share.toFixed(0)}%</span></span>
+                        <span className="shrink-0 text-right num"><span className="font-medium">{money(r.spent)}</span><span className="ml-2 text-xs text-mute">{share.toFixed(0)}%</span></span>
                       </div>
-                      <div role="progressbar" aria-label={`${r.name} share of spending`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)} className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink">
-                        <div className="h-full rounded-full" style={{ width: `${Math.min(share, 100)}%`, background: r.color }} />
+                      <div role="progressbar" aria-label={`${r.name} share of spend`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)} className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
+                        <div className="h-full rounded-full transition-[width] duration-700" style={{ width: `${Math.min(share, 100)}%`, background: r.color }} />
                       </div>
                     </div>
                   );
@@ -189,26 +197,25 @@ export default function Dashboard({ month }: { month?: Date }) {
               </div>
             </div>
           )}
-          {shares.length > 0 && <p className="mt-3 border-t border-line pt-2 text-xs text-mute">Adds up to {money(d.effective)}, your spending above.</p>}
         </Card>
-        <Card title="Budget vs spending">
+        <Card title="Budget vs actual">
           <ResponsiveContainer width="100%" height={260}><BarChart data={d.rows.filter((r) => r.spent > 0 || r.budget > 0)}>
-            <XAxis dataKey="name" tick={{ fill: "#9aa8c2", fontSize: 11 }} tickFormatter={(name: string) => name.length > 9 ? `${name.slice(0, 8)}…` : name} interval="preserveStartEnd" />
-            <YAxis width={48} tick={{ fill: "#9aa8c2", fontSize: 10 }} />
-            <Tooltip {...tip} formatter={(v: number) => money(v)} /><Legend />
-            <Bar dataKey="budget" fill="#52617d" name="Budget" radius={[4, 4, 0, 0]} /><Bar dataKey="spent" fill="#7187ff" name="Spent" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></Card>
-        <div className="lg:col-span-2"><Card title="Cumulative daily spending">
+            <XAxis dataKey="name" tick={{ fill: AXIS, fontSize: 11 }} tickFormatter={(name: string) => name.length > 9 ? `${name.slice(0, 8)}…` : name} interval="preserveStartEnd" stroke={GRID} />
+            <YAxis width={48} tick={{ fill: AXIS, fontSize: 10 }} stroke={GRID} />
+            <Tooltip {...tooltip} cursor={{ fill: "rgba(255,255,255,.04)" }} formatter={(v: number) => money(v)} /><Legend />
+            <Bar dataKey="budget" fill="rgba(255,255,255,.2)" name="Budget" radius={[6, 6, 0, 0]} /><Bar dataKey="spent" fill={GREEN} name="Spent" radius={[6, 6, 0, 0]} /></BarChart></ResponsiveContainer></Card>
+        <div className="lg:col-span-2"><Card title="Cumulative spend">
           <ResponsiveContainer width="100%" height={240}><LineChart data={d.trend}>
-            <CartesianGrid stroke="#29334a" /><XAxis dataKey="day" tick={{ fill: "#9aa8c2", fontSize: 11 }} /><YAxis tick={{ fill: "#9aa8c2", fontSize: 11 }} />
-            <Tooltip {...tip} formatter={(v: number) => money(v)} labelFormatter={(l) => `Day ${l}`} /><Legend />
-            <Line dataKey="effective" name="Your spending" stroke="#7187ff" strokeWidth={2} dot={false} />
-            <Line dataKey="actual" name="Left your account" stroke="#9aa8c2" strokeWidth={2} strokeDasharray="5 4" dot={false} /></LineChart></ResponsiveContainer></Card></div>
+            <CartesianGrid stroke={GRID} /><XAxis dataKey="day" tick={{ fill: AXIS, fontSize: 11 }} stroke={GRID} /><YAxis tick={{ fill: AXIS, fontSize: 11 }} stroke={GRID} />
+            <Tooltip {...tooltip} formatter={(v: number) => money(v)} labelFormatter={(l) => `Day ${l}`} /><Legend />
+            <Line dataKey="personal" name="Personal spend" stroke={GREEN} strokeWidth={2.5} dot={false} />
+            <Line dataKey="outflow" name="Cash outflow" stroke={AXIS} strokeWidth={2} strokeDasharray="5 4" dot={false} /></LineChart></ResponsiveContainer></Card></div>
       </div>
-      <Card title="Budget usage by category"><div className="space-y-3">
+      <Card title="Category budgets"><div className="space-y-3">
         {d.rows.filter((r) => r.budget > 0).map((r) => { const x = (r.spent / r.budget) * 100; return (
-          <div key={r.$id}><div className="flex justify-between text-sm"><span>{r.name}</span><span className="text-mute">{money(r.spent)} / {money(r.budget)}</span></div>
-            <div className="mt-1 h-2 rounded bg-ink"><div className={`h-2 rounded ${barColor(x)}`} style={{ width: `${Math.min(x, 100)}%` }} /></div></div>); })}
-        {!d.rows.some((r) => r.budget > 0) && <p className="text-sm text-mute">Set category limits under Budget and salary to track them here.</p>}</div></Card>
+          <div key={r.$id}><div className="flex justify-between text-sm"><span>{r.name}</span><span className="text-mute num">{money(r.spent)} / {money(r.budget)}</span></div>
+            <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10"><div className={`h-2 rounded-full transition-[width] duration-700 ${barColor(x)}`} style={{ width: `${Math.min(x, 100)}%` }} /></div></div>); })}
+        {!d.rows.some((r) => r.budget > 0) && <p className="text-sm text-mute">Set category limits under Budget & salary to track them here.</p>}</div></Card>
     </div>
   );
 }

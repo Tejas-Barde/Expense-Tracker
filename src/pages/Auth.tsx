@@ -35,13 +35,13 @@ export default function Auth() {
 
   return (
     <div className="grid min-h-dvh place-items-center p-4">
-      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel p-6 shadow-2xl shadow-black/20">
+      <div className="page-enter glass-strong w-full max-w-sm rounded-3xl p-6">
         <div className="mb-5 flex items-center gap-3">
-          <div className="grid size-10 place-items-center rounded-xl bg-accent font-bold text-white">L</div>
+          <div className="grid size-11 place-items-center rounded-2xl bg-gradient-to-br from-[#5cf0b4] to-[#1fc983] text-lg font-extrabold text-[#03110a] shadow-[0_6px_22px_rgba(62,230,161,.4)]">L</div>
           <div><p className="text-lg font-bold">Ledgerly</p><p className="text-xs text-mute">Personal finance</p></div>
         </div>
         <h1 className="mb-1 text-2xl font-bold tracking-tight">{mode === "login" ? "Welcome back" : "Create your account"}</h1>
-        <p className="mb-5 text-sm text-mute">{mode === "login" ? "Sign in to see your spending and balances." : "Track what you spend and who owes whom, in one place."}</p>
+        <p className="mb-5 text-sm text-mute">{mode === "login" ? "Sign in to your account." : "Track spending, balances and savings in one place."}</p>
         <form className="space-y-4" noValidate onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           {mode === "signup" && (
             <label className="block"><span className="mb-1 block text-sm font-medium">Full name</span>
@@ -60,7 +60,7 @@ export default function Auth() {
             {pending ? (mode === "login" ? "Signing in…" : "Creating account…") : mode === "login" ? "Sign in" : "Create account"}</button>
         </form>
         <button type="button" className="mt-4 min-h-11 w-full text-sm text-mute hover:text-text" onClick={switchMode}>
-          {mode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}</button>
+          {mode === "login" ? "Create an account" : "Already have an account? Sign in"}</button>
       </div>
     </div>
   );
