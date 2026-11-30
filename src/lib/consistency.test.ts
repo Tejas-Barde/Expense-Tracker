@@ -36,7 +36,7 @@ import { deleteCategory, findSimilarCategories, listCategories, mergeCategories,
 import { addExpenseToTrip, createTrip, deleteTrip, listTrips } from "./services/trips";
 import { createEmi, deleteEmi, emiDueLaterThisMonth, emiLabels, emiProgress, installmentExpenseId, listEmis, materializeDueEmis, stopEmi } from "./services/emis";
 import { addBorrowing, addLoan, deleteBorrowing, deleteLoan, friendBalances, getFinance, netPosition, recordFriendSettlement, replaceExpenseFinanceData, saveSalary } from "./services/finance";
-import { captureState, deleteTransactions, undoCreate, undoDelete, undoEdit } from "./services/transactions";
+import { captureState, deleteTransactions, settlementBlock, settlementsAgainst, undoCreate, undoDelete, undoEdit } from "./services/transactions";
 import { summarizeMonth, summarizeTrip } from "./summary";
 import { localDate } from "./utils";
 import type { Expense } from "../types";
@@ -965,6 +965,144 @@ describe("EMI plans", () => {
     const now = new Date();
     const keys = ["2026-11", "2026-12", "2027-01", "2027-02", `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`];
     for (const key of keys) expect(summarizeMonth(expenses, finance, trips, key).mismatch).toBe(0);
+  });
+});
+
+describe("a settled expense that is later refunded or cancelled", () => {
+  const settle = async (friend: string, amount: number, direction: "to_friend" | "from_friend" = "to_friend") => {
+    const note = direction === "to_friend" ? `Settlement paid to ${friend}` : `Settlement received from ${friend}`;
+    const row = await addExpense(UID, { amount, categoryId: SETTLE, note, timestamp: stamp() });
+    await recordFriendSettlement(friend, direction, amount, row.$id);
+    return row.$id;
+  };
+
+  it("the Airbnb case: the rent, its settlement and the trip link all go together, and nothing is left behind", async () => {
+    const trip = await createTrip(UID, "Goa");
+    const rent = await addTx(2000, FOOD, { kind: "friend_paid", friend: "Ravi" }, trip.id, "Airbnb rent");
+    const settlement = await settle("Ravi", 2000);
+    const rows = await listExpenses(UID);
+    const finance = await getFinance();
+    // deleting only the rent is refused, which is correct...
+    expect(settlementBlock(rows.find((r) => r.$id === rent)!, finance)).toMatch(/already has payments settled to Ravi/);
+    await expect(deleteTransactions([rent], rows)).rejects.toThrow(/settled/);
+    // ...and the app can find exactly which settlement to remove with it
+    const found = settlementsAgainst(rows.find((r) => r.$id === rent)!, finance, rows);
+    expect(found.unrecorded).toBe(false);
+    expect(found.links.map((l) => [l.settlement.$id, l.amountToThis, l.alsoCovers])).toEqual([[settlement, 2000, []]]);
+
+    const result = await deleteTransactions([rent, ...found.links.map((l) => l.settlement.$id)], rows);
+    expect(result.deleted).toHaveLength(2);
+    const s = await snapshot();
+    expect(s.expenses).toHaveLength(0);
+    expect(s.trips[0].expenseIds).toEqual([]);                        // no longer shown under the trip
+    expect(summarizeTrip(s.expenses, s.finance, s.trips[0]).total).toBe(0);
+    expect(s.finance.friendPaidExpenses).toHaveLength(0);
+    expect(friendBalances(s.finance)).toEqual([]);                    // owes nobody, owed by nobody
+    expect(s.month.cashSpent).toBe(0);                                // paid 2,000, got 2,000 back: net nothing
+    expect(s.month.categorizedSpent).toBe(0);
+    expect(s.month.mismatch).toBe(0);
+  });
+
+  it("and the whole thing can be undone in one step", async () => {
+    const trip = await createTrip(UID, "Goa");
+    const rent = await addTx(2000, FOOD, { kind: "friend_paid", friend: "Ravi" }, trip.id, "Airbnb rent");
+    await settle("Ravi", 2000);
+    const before = await snapshot();
+    const rows = await listExpenses(UID);
+    const links = settlementsAgainst(rows.find((r) => r.$id === rent)!, before.finance, rows).links;
+    const { undo } = await deleteTransactions([rent, ...links.map((l) => l.settlement.$id)], rows);
+    await undoDelete(UID, undo!);
+    const after = await snapshot();
+    expect(after.finance).toEqual(before.finance);
+    expect(after.trips).toEqual(before.trips);
+    expect(after.month).toEqual(before.month);
+    expect(new Set(after.expenses.map((e) => e.$id))).toEqual(new Set(before.expenses.map((e) => e.$id)));
+  });
+
+  it("a part-payment is found too, and reversed with the expense", async () => {
+    const rent = await addTx(2000, FOOD, { kind: "friend_paid", friend: "Ravi" });
+    await settle("Ravi", 500);
+    const rows = await listExpenses(UID);
+    const { links } = settlementsAgainst(rows.find((r) => r.$id === rent)!, await getFinance(), rows);
+    expect(links.map((l) => l.amountToThis)).toEqual([500]);
+    await deleteTransactions([rent, links[0].settlement.$id], rows);
+    const s = await snapshot();
+    expect(s.expenses).toHaveLength(0);
+    expect(s.finance.friendPaidExpenses).toHaveLength(0);
+    expect(s.month.cashSpent).toBe(0);
+  });
+
+  it("one payment that settled two expenses: the other one is named, and reopens when the payment is removed", async () => {
+    const rent = await addTx(500, FOOD, { kind: "friend_paid", friend: "Ravi" }, undefined, "Airbnb rent");
+    const dinner = await addTx(300, FOOD, { kind: "friend_paid", friend: "Ravi" }, undefined, "Dinner");
+    await settle("Ravi", 800);
+    const rows = await listExpenses(UID);
+    const { links } = settlementsAgainst(rows.find((r) => r.$id === rent)!, await getFinance(), rows);
+    expect(links).toHaveLength(1);
+    expect(links[0].amountToThis).toBe(500);
+    expect(links[0].alsoCovers).toEqual([{ label: "Dinner", amount: 300 }]);   // the warning shown before deleting
+    await deleteTransactions([rent, links[0].settlement.$id], rows);
+    const s = await snapshot();
+    expect(s.expenses.map((e) => e.$id)).toEqual([dinner]);
+    expect(s.finance.friendPaidExpenses!.map((d) => [d.expenseId, d.repaid])).toEqual([[dinner, 0]]); // Dinner is owed again
+    expect(s.month.mismatch).toBe(0);
+  });
+
+  it("works the other way round: you paid for a friend, they paid you back, then it was cancelled", async () => {
+    const trip = await createTrip(UID, "Goa");
+    const hotel = await addTx(2000, FOOD, { kind: "paid_for_friend", shares: { Asha: 1000 } }, trip.id, "Hotel");
+    await settle("Asha", 1000, "from_friend");
+    const rows = await listExpenses(UID);
+    const finance = await getFinance();
+    await expect(deleteTransactions([hotel], rows)).rejects.toThrow(/money received back from Asha/);
+    const { links } = settlementsAgainst(rows.find((r) => r.$id === hotel)!, finance, rows);
+    expect(links.map((l) => l.amountToThis)).toEqual([1000]);
+    await deleteTransactions([hotel, links[0].settlement.$id], rows);
+    const s = await snapshot();
+    expect(s.expenses).toHaveLength(0);
+    expect(s.finance.loans).toHaveLength(0);
+    expect(s.trips[0].expenseIds).toEqual([]);
+    expect(s.month.cashSpent).toBe(0);
+  });
+
+  it("flags settled amounts that have no settlement transaction behind them, instead of pretending they can be reversed", async () => {
+    const timestamp = stamp();
+    store.rows.set("e1", { $id: "e1", userId: UID, amount: 726, categoryId: FOOD, note: "old", timestamp });
+    store.prefs.finance = JSON.stringify({ salary: 0, loans: [], borrowings: [], settlements: [],
+      friendPaidExpenses: [{ expenseId: "e1", friend: "Ravi", amount: 726, timestamp, repaid: 726, repayments: [{ amount: 726, timestamp }] }] });
+    const rows = await listExpenses(UID);
+    const found = settlementsAgainst(rows[0], await getFinance(), rows);
+    expect(found.links).toEqual([]);
+    expect(found.unrecorded).toBe(true);
+  });
+
+  it("old repayments with no settlement entry stay protected by default, and can be dropped with the expense only when accepted", async () => {
+    const timestamp = stamp();
+    store.rows.set("e1", { $id: "e1", userId: UID, amount: 726, categoryId: FOOD, note: "old", timestamp });
+    store.prefs.finance = JSON.stringify({ salary: 0, loans: [], borrowings: [], settlements: [],
+      friendPaidExpenses: [{ expenseId: "e1", friend: "Ravi", amount: 726, timestamp, repaid: 726, repayments: [{ amount: 726, timestamp }] }] });
+    const rows = await listExpenses(UID);
+    await expect(deleteTransactions(["e1"], rows)).rejects.toThrow(/settled/);
+    expect(await listExpenses(UID)).toHaveLength(1);                       // refused: nothing changed
+    await deleteTransactions(["e1"], rows, { acceptUnrecorded: true });
+    const s2 = await snapshot();
+    expect(s2.expenses).toHaveLength(0);
+    expect(s2.finance.friendPaidExpenses).toHaveLength(0);
+    expect(s2.month.cashSpent).toBe(0);                                    // the old repayment record goes with it
+  });
+
+  it("accepting old repayments does not switch off the guard for a real settlement", async () => {
+    const rent = await addTx(2000, FOOD, { kind: "friend_paid", friend: "Ravi" });
+    await settle("Ravi", 2000);
+    const rows = await listExpenses(UID);
+    await expect(deleteTransactions([rent], rows, { acceptUnrecorded: true })).rejects.toThrow(/settled/);
+    expect(await listExpenses(UID)).toHaveLength(2);
+  });
+
+  it("an expense nothing was settled against has nothing to find", async () => {
+    const rent = await addTx(2000, FOOD, { kind: "friend_paid", friend: "Ravi" });
+    const rows = await listExpenses(UID);
+    expect(settlementsAgainst(rows.find((r) => r.$id === rent)!, await getFinance(), rows)).toEqual({ links: [], unrecorded: false });
   });
 });
 

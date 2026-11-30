@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Modal from "../components/Modal";
 import { useData } from "../lib/hooks";
-import { deleteTransactions, undoDelete } from "../lib/services/transactions";
+import { deleteTransactions, settlementBlock, settlementsAgainst, undoDelete, type SettlementLink } from "../lib/services/transactions";
 import { errorMessage } from "../lib/errors";
 import { categorySpend } from "../lib/services/finance";
 import { emiLabels } from "../lib/services/emis";
@@ -22,6 +22,7 @@ export default function Expenses() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmIds, setConfirmIds] = useState<string[] | null>(null);
+  const [settledPrompt, setSettledPrompt] = useState<{ ids: string[]; blocked: Expense[]; links: SettlementLink[]; unrecorded: boolean } | null>(null);
   const [editExpense, setEditExpense] = useState<Expense | null>(null);
   const [showPreviousMonth, setShowPreviousMonth] = useState(false);
   const previousMonth = useMemo(() => {
@@ -55,9 +56,10 @@ export default function Expenses() {
   }, [visibleExpenses]);
 
   const deleteMutation = useMutation({
-    mutationFn: (ids: string[]) => deleteTransactions(ids, expenses),
+    mutationFn: ({ ids, acceptUnrecorded }: { ids: string[]; acceptUnrecorded?: boolean }) => deleteTransactions(ids, expenses, { acceptUnrecorded }),
     onSuccess: ({ deleted, failed, undo }) => {
       refresh();
+      setSettledPrompt(null);
       setSelectedIds(new Set(failed));
       if (failed.length) {
         setConfirmIds(failed);
@@ -86,6 +88,7 @@ export default function Expenses() {
     },
     onError: (error: unknown) => {
       setConfirmIds(null);
+      setSettledPrompt(null);
       toast.error(errorMessage(error, "Couldn't delete the transaction."));
     },
   });
@@ -104,6 +107,20 @@ export default function Expenses() {
     return expense ? [expense] : [];
   }) ?? [];
   const confirmTotal = confirmExpenses.reduce((sum, expense) => sum + personalAmount(expense), 0);
+
+  /**
+   * Deleting something with settled payments would leave those payments pointing at nothing, so instead of refusing,
+   * find the settlements and offer to remove them together (the usual reason: a cancelled booking that was refunded).
+   */
+  function requestDelete(ids: string[]) {
+    const targets = ids.flatMap((id) => expenses.filter((expense) => expense.$id === id));
+    const blocked = targets.filter((expense) => settlementBlock(expense, finance, targets));
+    if (!blocked.length) { setConfirmIds(ids); return; }
+    const found = blocked.map((expense) => settlementsAgainst(expense, finance, expenses));
+    const unique = new Map<string, SettlementLink>();
+    found.flatMap((item) => item.links).forEach((link) => { if (!unique.has(link.settlement.$id) && !ids.includes(link.settlement.$id)) unique.set(link.settlement.$id, link); });
+    setSettledPrompt({ ids, blocked, links: [...unique.values()], unrecorded: found.some((item) => item.unrecorded) });
+  }
 
   function clearSelection() {
     setSelectedIds(new Set());
@@ -239,7 +256,7 @@ export default function Expenses() {
                     {!settlement && <button type="button" className="grid min-h-11 min-w-10 place-items-center rounded-lg text-mute hover:bg-accent/10 hover:text-accent"
                       aria-label={`Edit ${label}`} onClick={() => setEditExpense(expense)}>✎</button>}
                     <button type="button" className="grid min-h-11 min-w-10 place-items-center rounded-lg text-mute hover:bg-red-500/10 hover:text-red-400"
-                      aria-label={`Delete ${label}`} onClick={() => setConfirmIds([expense.$id])}>🗑</button>
+                      aria-label={`Delete ${label}`} onClick={() => requestDelete([expense.$id])}>🗑</button>
                   </div>
                 )}
               </article>
@@ -255,7 +272,7 @@ export default function Expenses() {
             <p className="truncate text-xs text-mute">{money(selectedTotal)} total</p>
           </div>
           <button type="button" className="min-h-11 shrink-0 rounded-lg bg-red-500 px-4 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
-            disabled={deleteMutation.isPending} onClick={() => setConfirmIds(selectedExpenses.map((expense) => expense.$id))}>
+            disabled={deleteMutation.isPending} onClick={() => requestDelete(selectedExpenses.map((expense) => expense.$id))}>
             Delete selected
           </button>
         </div>
@@ -283,12 +300,58 @@ export default function Expenses() {
             <button type="button" className="btn-ghost w-full" disabled={deleteMutation.isPending} onClick={() => setConfirmIds(null)}>Cancel</button>
             <button type="button" className="min-h-11 rounded-lg bg-red-500 px-4 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
               disabled={deleteMutation.isPending || confirmIds.length === 0}
-              onClick={() => deleteMutation.mutate(confirmIds)}>
+              onClick={() => deleteMutation.mutate({ ids: confirmIds })}>
               {deleteMutation.isPending ? "Deleting…" : "Delete"}
             </button>
           </div>
         </div>
       </Modal>}
+      {settledPrompt && (() => {
+        const { ids, blocked, links, unrecorded } = settledPrompt;
+        const removing = links.length;
+        const covered = links.flatMap((link) => link.alsoCovers);
+        const heading = blocked.length === 1 ? `“${blocked[0].note || "This transaction"}” has settled payments` : `${blocked.length} transactions have settled payments`;
+        return (
+          <Modal title="Settled payments found" onClose={() => { if (!deleteMutation.isPending) setSettledPrompt(null); }} footer={
+            <div className="grid grid-cols-2 gap-3">
+              <button type="button" className="btn-ghost w-full" disabled={deleteMutation.isPending} onClick={() => setSettledPrompt(null)}>Cancel</button>
+              <button type="button" className="min-h-11 rounded-xl bg-red-500 px-4 text-sm font-semibold text-white transition hover:bg-red-600 disabled:opacity-50" disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate({ ids: [...new Set([...ids, ...links.map((link) => link.settlement.$id)])], acceptUnrecorded: true })}>
+                {deleteMutation.isPending ? "Deleting…" : removing ? "Delete both" : "Delete anyway"}
+              </button>
+            </div>
+          }>
+            <div className="space-y-4">
+              <p className="text-sm font-semibold">{heading}</p>
+              <p className="text-sm leading-relaxed text-mute">
+                {removing
+                  ? "If the purchase was cancelled or the money was refunded to you, delete the expense together with its settlement. The payment and the refund cancel out, and the expense disappears from your spending and from its trip."
+                  : "These payments were marked as repaid before settlements were recorded, so there is no settlement entry to remove. Deleting the expense also removes its repayment record."}
+              </p>
+              {removing && (
+                <div>
+                  <p className="mb-1.5 text-xs font-medium uppercase tracking-wide text-mute">Will also be deleted</p>
+                  <ul className="divide-y divide-white/10 overflow-hidden rounded-2xl border border-line bg-black/30 text-sm">
+                    {links.map((link) => (
+                      <li key={link.settlement.$id} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                        <span className="min-w-0"><span className="block truncate">{link.settlement.note}</span><span className="block text-xs text-mute">{dayLabel(link.settlement.timestamp)} · {timeTag(link.settlement.timestamp)}</span></span>
+                        <span className="shrink-0 font-semibold">{money(link.settlement.amount)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {covered.length > 0 && (
+                <div role="alert" className="rounded-2xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs leading-relaxed text-amber-100">
+                  This payment also settled {covered.map((item) => `${item.label} (${money(item.amount)})`).join(", ")}. Removing it makes {covered.length === 1 ? "that balance" : "those balances"} payable again.
+                </div>
+              )}
+              {unrecorded && removing && <p className="text-xs text-mute">Part of what was settled was marked repaid before settlements were recorded. That part is removed with the expense.</p>}
+              <p className="text-xs text-mute">You can undo this straight afterwards.</p>
+            </div>
+          </Modal>
+        );
+      })()}
       {editExpense && <ExpenseForm expense={editExpense} onClose={() => setEditExpense(null)} />}
     </div>
   );

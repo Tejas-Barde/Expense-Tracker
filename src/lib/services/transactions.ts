@@ -38,15 +38,65 @@ export function settlementBlock(expense: Expense, finance: FinanceData, batch: E
   return null;
 }
 
+export interface SettlementLink {
+  /** The settlement transaction (a "Settlement paid to ..." or "Settlement received from ..." entry). */
+  settlement: Expense;
+  /** How much of that settlement was applied to the expense in question. */
+  amountToThis: number;
+  /** Other balances the same settlement also paid off. Deleting the settlement reopens them. */
+  alsoCovers: { label: string; amount: number }[];
+}
+
+/**
+ * The settlement transactions that were applied to an expense (for example, the payment you made to a friend who paid for you).
+ * `unrecorded` is true when some of the settled amount has no settlement transaction behind it (an old "mark as repaid"),
+ * so it cannot be reversed by deleting a settlement.
+ */
+export function settlementsAgainst(expense: Expense, finance: FinanceData, expenses: Expense[]): { links: SettlementLink[]; unrecorded: boolean } {
+  const debt = (finance.friendPaidExpenses ?? []).find((item) => item.expenseId === expense.$id);
+  const loans = finance.loans.filter((item) => item.expenseId === expense.$id);
+  const borrowing = (finance.borrowings ?? []).find((item) => item.expenseId === expense.$id);
+  // Settlements point at a debt by its expense id, and at a loan or borrowing by its own id.
+  const mine = new Set<string>([...(debt ? [expense.$id] : []), ...loans.map((item) => item.id), ...(borrowing ? [borrowing.id] : [])]);
+  const settledTotal = (debt?.repaid ?? 0) + loans.reduce((sum, item) => sum + item.repaid, 0) + (borrowing?.repaid ?? 0);
+  const labelFor = (targetId: string) => {
+    const owner = expenses.find((item) => item.$id === targetId);
+    if (owner) return owner.note || "Another transaction";
+    const loan = finance.loans.find((item) => item.id === targetId);
+    if (loan) return loan.note || `Loan to ${loan.friend}`;
+    const borrowed = (finance.borrowings ?? []).find((item) => item.id === targetId);
+    if (borrowed) return borrowed.note || `Borrowed from ${borrowed.lender}`;
+    return "Another balance";
+  };
+  const links: SettlementLink[] = [];
+  let covered = 0;
+  for (const record of finance.settlements ?? []) {
+    if (!record.expenseId) continue;
+    const toThis = record.allocations.filter((allocation) => mine.has(allocation.targetId));
+    if (!toThis.length) continue;
+    const row = expenses.find((item) => item.$id === record.expenseId);
+    if (!row) continue;
+    const amountToThis = Math.round(toThis.reduce((sum, allocation) => sum + allocation.amount, 0) * 100) / 100;
+    covered += amountToThis;
+    links.push({
+      settlement: row, amountToThis,
+      alsoCovers: record.allocations.filter((allocation) => !mine.has(allocation.targetId)).map((allocation) => ({ label: labelFor(allocation.targetId), amount: allocation.amount })),
+    });
+  }
+  return { links, unrecorded: settledTotal - covered > 0.005 };
+}
+
 export interface DeleteResult { deleted: string[]; failed: string[]; undo: UndoToken | null }
 
 /** Deletes expenses and every record derived from them (debts, loans, borrowings, settlements, trip links). */
-export async function deleteTransactions(ids: string[], expenses: Expense[]): Promise<DeleteResult> {
+export async function deleteTransactions(ids: string[], expenses: Expense[], options: { acceptUnrecorded?: boolean } = {}): Promise<DeleteResult> {
   const targets = ids.flatMap((id) => expenses.filter((expense) => expense.$id === id));
   const before = await captureState();
   for (const expense of targets) {
     const block = settlementBlock(expense, before.finance, targets);
-    if (block) throw new Error(block);
+    // Old repayments that never had a settlement entry cannot be reversed separately, so the caller may knowingly drop them with the expense.
+    const onlyUnrecorded = options.acceptUnrecorded && settlementsAgainst(expense, before.finance, expenses).links.length === 0;
+    if (block && !onlyUnrecorded) throw new Error(block);
   }
   const results = await Promise.allSettled(ids.map((id) => deleteExpense(id)));
   const deleted = ids.filter((_, index) => results[index].status === "fulfilled");

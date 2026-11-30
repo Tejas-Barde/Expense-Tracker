@@ -136,7 +136,7 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
         const locked = (debt && (debt.repaid ?? 0) > 0 && (paymentMode !== "friend_paid" || friendNameKey(friendName) !== friendNameKey(debt.friend)))
           || (loans.some((loan) => loan.repaid > 0 && (paymentMode !== "paid_for_friend" || !friendKeys.includes(friendNameKey(loan.friend)))))
           || (borrowing && borrowing.repaid > 0 && paymentMode !== "borrowed");
-        if (locked) throw new Error("Payments have already been settled against this transaction, so who paid can't be changed. Delete the settlement first, or edit only the amount, category or note.");
+        if (locked) throw new Error("Payments have already been settled against this transaction, so who paid can't be changed. You can still edit the amount, category or note. To cancel the transaction instead, delete it from the list and you will be offered to remove its settlement too.");
       }
 
       const before = expense ? await captureState() : null;
@@ -173,6 +173,14 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
         const borrowing = paymentMode === "borrowed" && normalizeFriendName(borrowedFrom)
           ? { lender: normalizeFriendName(borrowedFrom), amount: expenseAmount, note: note.trim() || "Paid with borrowed money", timestamp }
           : null;
+        if (expense) {
+          // The amount cannot drop below what has already been settled, or the settlement would be left pointing at nothing.
+          const debt = finance.friendPaidExpenses?.find((item) => item.expenseId === expense.$id);
+          const tooLow = debt && (debt.repaid ?? 0) > 0 && paymentMode === "friend_paid" && expenseAmount + 0.005 < (debt.repaid ?? 0)
+            ? { who: debt.friend, settled: debt.repaid ?? 0, now: expenseAmount } : finance.loans.filter((loan) => loan.expenseId === expense.$id && loan.repaid > 0)
+              .map((loan) => ({ who: loan.friend, settled: loan.repaid, now: uniqueFriends.get(friendNameKey(loan.friend)) ?? 0 })).find((item) => item.now + 0.005 < item.settled);
+          if (tooLow) throw new Error(`${money(tooLow.settled)} is already settled with ${tooLow.who}, which is more than the new ${money(tooLow.now)}. Delete the transaction instead and you will be offered to remove its settlement too.`);
+        }
         await replaceExpenseFinanceData(
           expenseId,
           friendPaid,
