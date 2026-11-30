@@ -1,5 +1,6 @@
 import { ID, account } from "../appwrite/client";
-import type { FinanceData, FriendPaidExpense, Loan } from "../../types";
+import type { FinanceData, FriendPaidExpense, Loan, Refund } from "../../types";
+import { money } from "../utils";
 import { mutateJSON } from "./prefs";
 
 const PREF_KEY = "finance";
@@ -40,6 +41,7 @@ export async function getFinance(): Promise<FinanceData> {
       };
     }) : [],
     settlements: Array.isArray(data.settlements) ? data.settlements : [],
+    refunds: Array.isArray(data.refunds) ? data.refunds.filter((item) => item && typeof item.expenseId === "string" && Number.isFinite(item.amount)) : [],
     borrowings: Array.isArray(data.borrowings) ? data.borrowings.map((item) => ({
       ...item,
       repaid: typeof item.repaid === "number" ? item.repaid : 0,
@@ -65,6 +67,7 @@ export async function restoreFinanceData(finance: FinanceData) {
     friendPaidExpenses: Array.isArray(finance.friendPaidExpenses) ? finance.friendPaidExpenses : [],
     borrowings: Array.isArray(finance.borrowings) ? finance.borrowings : [],
     settlements: Array.isArray(finance.settlements) ? finance.settlements : [],
+    refunds: Array.isArray(finance.refunds) ? finance.refunds : [],
   });
 }
 
@@ -375,6 +378,8 @@ export async function removeExpenseFinanceData(
       friendPaidExpenses,
       borrowings,
       settlements: settlements.filter((item) => !item.expenseId || !removedSettlementIds.has(item.expenseId)),
+      // A refund belongs to its expense: deleting the expense deletes the refund with it.
+      refunds: (finance.refunds ?? []).filter((item) => !removed.has(item.expenseId)),
     };
   }, emptyFinance);
 }
@@ -509,5 +514,43 @@ export function accountCashFlow(expense: { $id: string; amount: number; note: st
 /** What the expense counts as in category/trip spending: only the user's own share. */
 export function categorySpend(expense: { $id: string; amount: number; note: string }, finance: FinanceData) {
   if (isSettlementNote(expense.note)) return 0;
-  return personalExpenseShare(expense.$id, expense.amount, finance);
+  return Math.max(0, Math.round((personalExpenseShare(expense.$id, expense.amount, finance) - refundedTotal(expense.$id, finance)) * 100) / 100);
+}
+
+// ---- Refunds ---------------------------------------------------------------------------------------------------------
+export const refundedTotal = (expenseId: string, finance: FinanceData) =>
+  Math.round((finance.refunds ?? []).filter((item) => item.expenseId === expenseId).reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+
+/** How much of the user's own share has been cancelled by refunds. */
+export function refundEffect(expense: { $id: string; amount: number; note: string }, finance: FinanceData) {
+  if (isSettlementNote(expense.note)) return 0;
+  return Math.round((personalExpenseShare(expense.$id, expense.amount, finance) - categorySpend(expense, finance)) * 100) / 100;
+}
+
+/** The most that can still be refunded: the user's own share, less refunds already recorded. */
+export function refundableAmount(expense: { $id: string; amount: number; note: string }, finance: FinanceData) {
+  if (isSettlementNote(expense.note)) return 0;
+  return Math.max(0, Math.round((personalExpenseShare(expense.$id, expense.amount, finance) - refundedTotal(expense.$id, finance)) * 100) / 100);
+}
+
+export async function addRefund(expense: { $id: string; amount: number; note: string }, amount: number, timestamp = new Date().toISOString(), note = "") {
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");
+  if (!Number.isFinite(new Date(timestamp).getTime())) throw new Error("Enter a valid refund date.");
+  if (isSettlementNote(expense.note)) throw new Error("Payments between people can't be refunded. Delete the payment instead.");
+  let created!: Refund;
+  await mutateJSON<FinanceData>(PREF_KEY, (finance) => {
+    const room = refundableAmount(expense, finance);
+    if (amount > room + 0.005) {
+      throw new Error(room > 0
+        ? `You can refund up to ${money(room)} of this expense. The rest belongs to the people you split it with.`
+        : "This expense has already been refunded in full.");
+    }
+    created = { id: ID.unique(), expenseId: expense.$id, amount: Math.round(amount * 100) / 100, timestamp, ...(note.trim() ? { note: note.trim() } : {}) };
+    return { ...finance, refunds: [...(finance.refunds ?? []), created] };
+  }, emptyFinance);
+  return created;
+}
+
+export async function removeRefund(refundId: string) {
+  await mutateJSON<FinanceData>(PREF_KEY, (finance) => ({ ...finance, refunds: (finance.refunds ?? []).filter((item) => item.id !== refundId) }), emptyFinance);
 }

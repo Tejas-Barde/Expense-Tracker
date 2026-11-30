@@ -6,7 +6,7 @@ import AmountInput from "../AmountInput";
 import InfoTip from "../InfoTip";
 import { useData } from "../../lib/hooks";
 import { addExpense, deleteExpense, updateExpense } from "../../lib/services/expenses";
-import { friendNameKey, normalizeFriendName, removeExpenseFinanceData, replaceExpenseFinanceData, restoreFinanceData } from "../../lib/services/finance";
+import { friendNameKey, normalizeFriendName, refundedTotal, removeExpenseFinanceData, replaceExpenseFinanceData, restoreFinanceData } from "../../lib/services/finance";
 import { addExpenseToTrip, createTrip, listTrips, moveExpenseToTrip, removeExpensesFromTrips } from "../../lib/services/trips";
 import { captureState, undoCreate, undoEdit } from "../../lib/services/transactions";
 import { errorMessage } from "../../lib/errors";
@@ -180,6 +180,10 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
             ? { who: debt.friend, settled: debt.repaid ?? 0, now: expenseAmount } : finance.loans.filter((loan) => loan.expenseId === expense.$id && loan.repaid > 0)
               .map((loan) => ({ who: loan.friend, settled: loan.repaid, now: uniqueFriends.get(friendNameKey(loan.friend)) ?? 0 })).find((item) => item.now + 0.005 < item.settled);
           if (tooLow) throw new Error(`${money(tooLow.settled)} is already settled with ${tooLow.who}, which is more than the new ${money(tooLow.now)}. Delete the transaction instead and you will be offered to remove its settlement too.`);
+          // Nor below what has already been refunded.
+          const refunded = refundedTotal(expense.$id, finance);
+          const myShare = paymentMode === "paid_for_friend" ? expenseAmount - [...uniqueFriends.values()].reduce((sum, value) => sum + value, 0) : expenseAmount;
+          if (refunded > myShare + 0.005) throw new Error(`${money(refunded)} of this transaction was already refunded, which is more than your new share of ${money(Math.max(myShare, 0))}. Remove or reduce the refund first.`);
         }
         await replaceExpenseFinanceData(
           expenseId,

@@ -35,7 +35,7 @@ export default function Dashboard({ month }: { month?: Date }) {
   const d = useMemo(() => {
     const summary = summarizeMonth(expenses, finance, trips, mk);
     const monthExpenses = summary.expensesInMonth;
-    const { byCategory: byCat, tripSpent, categorizedSpent: personal, cashSpent: outflow, reconciliation, mismatch, unrecorded } = summary;
+    const { byCategory: byCat, tripSpent, categorizedSpent: personal, cashSpent: outflow, reconciliation, mismatch, unrecorded, refunds } = summary;
     const sameDay = (iso: string) => new Date(iso).toDateString() === now.toDateString();
     const todayPersonal = monthExpenses.filter((expense) => sameDay(expense.timestamp)).reduce((sum, expense) => sum + categorySpend(expense, finance), 0);
     const rows = [
@@ -53,7 +53,7 @@ export default function Dashboard({ month }: { month?: Date }) {
       personalCum += day.reduce((s, e) => s + categorySpend(e, finance), 0);
       return { day: i + 1, personal: Math.round(personalCum * 100) / 100, outflow: Math.round(cashCum * 100) / 100 };
     });
-    return { outflow, personal, tripSpent, reconciliation, mismatch, unrecorded, todayPersonal, rows, receivable, payable, net: receivable - payable, trend,
+    return { outflow, personal, tripSpent, reconciliation, mismatch, unrecorded, refunds, todayPersonal, rows, receivable, payable, net: receivable - payable, trend,
       top: [...rows].sort((a, b) => b.spent - a.spent)[0] };
   }, [expenses, categories, budget, finance, trips, mk, isPastMonth, daysInMonth, now]);
 
@@ -78,6 +78,8 @@ export default function Dashboard({ month }: { month?: Date }) {
     { label: "Receivables collected", sign: "+", value: rec.receivableCollected, tip: "Money others paid back to you." },
     { label: "Payables created", sign: "+", value: rec.payableAdded, tip: "Your spending that someone else paid for, or that you paid with borrowed money. It didn't leave your account." },
     { label: "Payables settled", sign: "−", value: rec.payableSettled, tip: "Repayments you made. Cash out, but not new spending." },
+    { label: "Refunds received", sign: "+", value: d.refunds.received, tip: "Money that came back this month. It lowered cash outflow, but it isn't negative spending this month." },
+    { label: "Refunded expenses", sign: "−", value: d.refunds.ofMonthExpenses, tip: "Part of this month's expenses that was refunded, then or later. It no longer counts as spending." },
   ].filter((row) => row.value > 0.004);
   useEffect(() => { if (!isPastMonth && pct > 90 && !warned.current) { warned.current = true; toast.warning(`You've used ${pct.toFixed(0)}% of this month's budget`); } }, [pct, isPastMonth]);
   if (loading) return <div className="space-y-4" role="status" aria-label="Loading"><div className="grid gap-3 sm:grid-cols-2"><div className="skeleton h-44" /><div className="skeleton h-44" /></div><div className="skeleton h-48" /><div className="grid grid-cols-2 gap-3 lg:grid-cols-5"><div className="skeleton h-28" /><div className="skeleton h-28" /><div className="skeleton h-28" /><div className="skeleton h-28" /><div className="skeleton h-28 col-span-2 lg:col-span-1" /></div></div>;
@@ -150,7 +152,7 @@ export default function Dashboard({ month }: { month?: Date }) {
                 <p className="mt-0.5 text-xs text-mute num">{money(savings.projectedTotal)} by month end</p>
               </button>
             </Card>
-            <Card title="Savings this month" tip="Money set aside this month. It's deducted from remaining salary straight away. Salary still unspent at month end is added to your total savings automatically.">
+            <Card title="Saved this month" tip="Money set aside this month. It's deducted from remaining salary straight away. Salary still unspent at month end is added to your total savings automatically.">
               <p className="text-xl font-bold"><CountUp value={setAside} /></p>
               <button type="button" className="mt-1 min-h-8 rounded-full text-xs font-semibold text-accent transition hover:underline" onClick={() => outlet?.openSavings?.()}>+ Add to savings</button>
             </Card>

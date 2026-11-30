@@ -41,12 +41,18 @@ export interface Trip {
   timestamp: string;
   expenseIds: string[];
 }
+/**
+ * Money that came back for an expense (a cancelled booking, a returned item). It cancels that much of the expense's
+ * own share, wherever the refund came from, and counts as money received on its date.
+ */
+export interface Refund { id: string; expenseId: string; amount: number; timestamp: string; note?: string }
 export interface FinanceData {
   salary: number;
   loans: Loan[];
   friendPaidExpenses?: FriendPaidExpense[];
   settlements?: Settlement[];
   borrowings?: Borrowing[];
+  refunds?: Refund[];
 }
 
 export interface Settlement {

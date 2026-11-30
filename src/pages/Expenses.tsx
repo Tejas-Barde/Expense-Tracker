@@ -5,7 +5,8 @@ import Modal from "../components/Modal";
 import { useData } from "../lib/hooks";
 import { deleteTransactions, settlementBlock, settlementsAgainst, undoDelete, type SettlementLink } from "../lib/services/transactions";
 import { errorMessage } from "../lib/errors";
-import { categorySpend } from "../lib/services/finance";
+import { categorySpend, personalExpenseShare, refundableAmount, refundedTotal } from "../lib/services/finance";
+import RefundDialog from "../components/RefundDialog";
 import { emiLabels } from "../lib/services/emis";
 import { dayLabel, localDate, timeTag, money } from "../lib/utils";
 import Dashboard from "../components/dashboard/Dashboard";
@@ -24,6 +25,7 @@ export default function Expenses() {
   const [confirmIds, setConfirmIds] = useState<string[] | null>(null);
   const [settledPrompt, setSettledPrompt] = useState<{ ids: string[]; blocked: Expense[]; links: SettlementLink[]; unrecorded: boolean } | null>(null);
   const [editExpense, setEditExpense] = useState<Expense | null>(null);
+  const [refundFor, setRefundFor] = useState<Expense | null>(null);
   const [showPreviousMonth, setShowPreviousMonth] = useState(false);
   const previousMonth = useMemo(() => {
     const now = new Date();
@@ -226,6 +228,8 @@ export default function Expenses() {
             const settlement = /^Settlement (paid to|received from) /i.test(expense.note);
             const emiTag = emiLabel.get(expense.$id);
             const received = /^Settlement received from /i.test(expense.note);
+            const refunded = refundedTotal(expense.$id, finance);
+            const fullyRefunded = refunded > 0 && refundableAmount(expense, finance) <= 0.005;
             return (
               <article key={expense.$id} className={`flex min-w-0 items-center gap-2 rounded-xl border bg-panel py-2 pl-3 pr-1 ${selectedIds.has(expense.$id) ? "border-accent" : "border-line"}`}>
                 {selectionMode && <label className="grid min-h-11 min-w-11 shrink-0 cursor-pointer place-items-center" aria-label={`Select ${label}`}>
@@ -236,7 +240,7 @@ export default function Expenses() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-3">
                     <p className="truncate text-sm font-medium">{expense.note || <span className="text-mute">{category?.name ?? "No note"}</span>}</p>
-                    <p className={`shrink-0 whitespace-nowrap text-sm font-semibold ${received ? "text-emerald-400" : ""}`}>{received ? "+" : ""}{money(expense.amount)}</p>
+                    <p className={`shrink-0 whitespace-nowrap text-sm font-semibold ${received ? "text-emerald-400" : ""} ${fullyRefunded ? "text-mute line-through decoration-white/30" : ""}`}>{received ? "+" : ""}{money(expense.amount)}</p>
                   </div>
                   <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-mute">
                     <span>{category?.name ?? "Uncategorised"}</span><span aria-hidden="true">·</span><span>{timeTag(expense.timestamp)}</span>
@@ -244,18 +248,21 @@ export default function Expenses() {
                       Paid by {friendPaid.friend || "someone else"} · payable {money(Math.max(friendPaid.amount - (friendPaid.repaid ?? 0), 0))}
                     </span>}
                     {sharedLoans.length > 0 && <span className="rounded-full bg-emerald-400/10 px-2 py-0.5 text-emerald-300">
-                      Your share {money(categorySpend(expense, finance))} · {money(friendsOwedAmount)} receivable
+                      Your share {money(personalExpenseShare(expense.$id, expense.amount, finance))} · {money(friendsOwedAmount)} receivable
                     </span>}
                     {borrowing && <span className="rounded-full bg-violet-400/10 px-2 py-0.5 text-violet-300">Borrowed from {borrowing.lender}</span>}
                     {emiTag && <span className="rounded-full bg-sky-400/10 px-2 py-0.5 text-sky-300">{emiTag}</span>}
+                    {refunded > 0 && <span className="rounded-full bg-emerald-400/10 px-2 py-0.5 text-emerald-300">{fullyRefunded ? "Refunded" : "Part refunded"} · {money(refunded)}</span>}
                     {settlement && <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-amber-300">{received ? "Receipt" : "Payment"}</span>}
                   </p>
                 </div>
                 {!selectionMode && (
                   <div className="flex shrink-0">
-                    {!settlement && <button type="button" className="grid min-h-11 min-w-10 place-items-center rounded-lg text-mute hover:bg-accent/10 hover:text-accent"
+                    {!settlement && <button type="button" className="grid min-h-11 min-w-9 place-items-center rounded-lg text-mute hover:bg-accent/10 hover:text-accent"
+                      aria-label={`${refunded > 0 ? "Manage refund for" : "Record refund for"} ${label}`} onClick={() => setRefundFor(expense)}>↩</button>}
+                    {!settlement && <button type="button" className="grid min-h-11 min-w-9 place-items-center rounded-lg text-mute hover:bg-accent/10 hover:text-accent"
                       aria-label={`Edit ${label}`} onClick={() => setEditExpense(expense)}>✎</button>}
-                    <button type="button" className="grid min-h-11 min-w-10 place-items-center rounded-lg text-mute hover:bg-red-500/10 hover:text-red-400"
+                    <button type="button" className="grid min-h-11 min-w-9 place-items-center rounded-lg text-mute hover:bg-red-500/10 hover:text-red-400"
                       aria-label={`Delete ${label}`} onClick={() => requestDelete([expense.$id])}>🗑</button>
                   </div>
                 )}
@@ -347,11 +354,16 @@ export default function Expenses() {
                 </div>
               )}
               {unrecorded && removing && <p className="text-xs text-mute">Part of what was settled was marked repaid before settlements were recorded. That part is removed with the expense.</p>}
+              {blocked.length === 1 && (
+                <button type="button" className="min-h-11 w-full rounded-xl border border-accent/40 bg-accent/10 px-3 text-sm font-semibold text-accent transition hover:bg-accent/15"
+                  onClick={() => { setSettledPrompt(null); setRefundFor(blocked[0]); }}>Keep it on record: record a refund instead</button>
+              )}
               <p className="text-xs text-mute">You can undo this straight afterwards.</p>
             </div>
           </Modal>
         );
       })()}
+      {refundFor && <RefundDialog expense={refundFor} onClose={() => setRefundFor(null)} />}
       {editExpense && <ExpenseForm expense={editExpense} onClose={() => setEditExpense(null)} />}
     </div>
   );

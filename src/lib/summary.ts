@@ -1,5 +1,5 @@
 import type { Expense, FinanceData, Trip } from "../types";
-import { accountCashFlow, categorySpend } from "./services/finance";
+import { accountCashFlow, categorySpend, refundEffect } from "./services/finance";
 import { monthKey, round2 } from "./utils";
 
 /**
@@ -48,6 +48,11 @@ export interface MonthSummary {
   categorizedSpent: number;
   expensesInMonth: Expense[];
   reconciliation: Reconciliation;
+  /**
+   * Refunds: money received this month, and the part of this month's expenses that was later cancelled. A refund cancels
+   * spending in the month of the expense but arrives as cash in the month it is received, so both appear in the reconciliation.
+   */
+  refunds: { received: number; ofMonthExpenses: number };
   /** Repayments this month that have no settlement transaction, already included in cashSpent. */
   unrecorded: { paid: number; received: number };
   /** categorizedSpent - (cashSpent - netChange). Zero when the numbers reconcile; non-zero points at inconsistent older data. */
@@ -76,14 +81,15 @@ export function unrecordedRepayments(finance: FinanceData, inPeriod: (iso: strin
 
 /**
  * Cash that moves without an expense row: a standalone loan leaves your account, a standalone borrowing
- * arrives in it, and so do repayments with no settlement transaction. (Loans and borrowings attached to an
+ * arrives in it, and so do repayments with no settlement transaction and refunds. (Loans and borrowings attached to an
  * expense are already covered by that expense.)
  */
 export function standaloneCashFlow(finance: FinanceData, inPeriod: (iso: string) => boolean) {
   const lent = finance.loans.filter((loan) => !loan.expenseId && !loan.opening && inPeriod(loan.timestamp)).reduce((sum, loan) => sum + loan.amount, 0);
   const borrowed = (finance.borrowings ?? []).filter((item) => !item.expenseId && !item.opening && inPeriod(item.timestamp)).reduce((sum, item) => sum + item.amount, 0);
+  const refunded = (finance.refunds ?? []).filter((item) => inPeriod(item.timestamp)).reduce((sum, item) => sum + item.amount, 0);
   const repayments = unrecordedRepayments(finance, inPeriod);
-  return lent - borrowed + repayments.paid - repayments.received;
+  return lent - borrowed + repayments.paid - repayments.received - refunded;
 }
 
 export function summarizeMonth(expenses: Expense[], finance: FinanceData, trips: Trip[], mk: string): MonthSummary {
@@ -100,8 +106,10 @@ export function summarizeMonth(expenses: Expense[], finance: FinanceData, trips:
   }
   const categorizedSpent = Object.values(byCategory).reduce((sum, value) => sum + value, 0) + tripSpent;
   const reconciliation = reconcileMonth(finance, mk);
-  const mismatch = round2(categorizedSpent - (cashSpent - reconciliation.netChange));
-  return { cashSpent: round2(cashSpent), byCategory, tripSpent, categorizedSpent: round2(categorizedSpent), expensesInMonth: month, reconciliation, mismatch, unrecorded: unrecordedRepayments(finance, (iso) => monthKey(new Date(iso)) === mk) };
+  const refundsReceived = round2((finance.refunds ?? []).filter((item) => monthKey(new Date(item.timestamp)) === mk).reduce((sum, item) => sum + item.amount, 0));
+  const refundsOfMonth = round2(month.reduce((sum, expense) => sum + refundEffect(expense, finance), 0));
+  const mismatch = round2(categorizedSpent - (cashSpent - reconciliation.netChange + refundsReceived - refundsOfMonth));
+  return { cashSpent: round2(cashSpent), byCategory, tripSpent, categorizedSpent: round2(categorizedSpent), expensesInMonth: month, reconciliation, mismatch, refunds: { received: refundsReceived, ofMonthExpenses: refundsOfMonth }, unrecorded: unrecordedRepayments(finance, (iso) => monthKey(new Date(iso)) === mk) };
 }
 
 /** Category split of a single trip, using only the user's own share of each expense. */

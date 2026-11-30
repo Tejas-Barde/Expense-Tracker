@@ -35,7 +35,7 @@ import { addExpense, listExpenses } from "./services/expenses";
 import { deleteCategory, findSimilarCategories, listCategories, mergeCategories, removeUnusedCategories, renameCategory, suggestedCategories, undoMerge } from "./services/categories";
 import { addExpenseToTrip, createTrip, deleteTrip, listTrips } from "./services/trips";
 import { createEmi, deleteEmi, emiDueLaterThisMonth, emiLabels, emiProgress, installmentExpenseId, listEmis, materializeDueEmis, stopEmi } from "./services/emis";
-import { addBorrowing, addLoan, deleteBorrowing, deleteLoan, friendBalances, getFinance, netPosition, recordFriendSettlement, replaceExpenseFinanceData, saveSalary } from "./services/finance";
+import { addRefund, refundableAmount, removeRefund, addBorrowing, addLoan, deleteBorrowing, deleteLoan, friendBalances, getFinance, netPosition, recordFriendSettlement, replaceExpenseFinanceData, saveSalary } from "./services/finance";
 import { captureState, deleteTransactions, settlementBlock, settlementsAgainst, undoCreate, undoDelete, undoEdit } from "./services/transactions";
 import { summarizeMonth, summarizeTrip } from "./summary";
 import { localDate } from "./utils";
@@ -659,7 +659,7 @@ describe("actual spend and effective spend always reconcile", () => {
   const check = async (label: string) => {
     const { month, finance } = await snapshot();
     const rec = month.reconciliation;
-    expect(month.categorizedSpent, `${label}: effective vs actual - change in net`).toBeCloseTo(month.cashSpent - rec.netChange, 2);
+    expect(month.categorizedSpent, `${label}: effective vs actual - change in net`).toBeCloseTo(month.cashSpent - rec.netChange + month.refunds.received - month.refunds.ofMonthExpenses, 2);
     // with only this month's activity, the change in net is the whole outstanding net position
     expect(rec.netChange, `${label}: monthly change vs outstanding net`).toBeCloseTo(netPosition(finance), 2);
     expect(month.mismatch).toBeCloseTo(0, 2);
@@ -721,6 +721,11 @@ describe("actual spend and effective spend always reconcile", () => {
             const settlement = await addExpense(UID, { amount: pay, categoryId: SETTLE, note: `Settlement ${toFriend ? "paid to" : "received from"} ${person.name}`, timestamp: stamp() });
             await recordFriendSettlement(person.name, toFriend ? "to_friend" : "from_friend", pay, settlement.$id);
           }
+        } else if (roll < 0.93) {
+          const rows = (await listExpenses(UID)).filter((row) => !/^Settlement /.test(row.note));
+          const finance = await getFinance();
+          const open = rows.filter((row) => refundableAmount(row, finance) > 0.02);
+          if (open.length) { const row = pick(open); await addRefund(row, Math.max(0.01, Math.round(refundableAmount(row, finance) * rnd() * 100) / 100)); }
         } else {
           const rows = await listExpenses(UID);
           if (rows.length) { try { await deleteTransactions([pick(rows).$id], rows); } catch { /* blocked: has settlements applied */ } }
@@ -1103,6 +1108,148 @@ describe("a settled expense that is later refunded or cancelled", () => {
     const rent = await addTx(2000, FOOD, { kind: "friend_paid", friend: "Ravi" });
     const rows = await listExpenses(UID);
     expect(settlementsAgainst(rows.find((r) => r.$id === rent)!, await getFinance(), rows)).toEqual({ links: [], unrecorded: false });
+  });
+});
+
+describe("refunds", () => {
+  const settle = async (friend: string, amount: number, paidAt?: string) => {
+    const row = await addExpense(UID, { amount, categoryId: SETTLE, note: `Settlement paid to ${friend}`, timestamp: paidAt ?? stamp() });
+    await recordFriendSettlement(friend, "to_friend", amount, row.$id, paidAt);
+    return row.$id;
+  };
+  const find = async (id: string) => (await listExpenses(UID)).find((e) => e.$id === id)!;
+
+  it("the Airbnb case: refunded, it stops counting in its category and its trip, but stays on record", async () => {
+    const trip = await createTrip(UID, "Goa");
+    const rent = await addTx(2000, "cat-stay", { kind: "friend_paid", friend: "Ravi" }, trip.id, "Airbnb rent");
+    await settle("Ravi", 2000);
+    await addRefund(await find(rent), 2000);
+    const s = await snapshot();
+    expect(s.expenses.map((e) => e.note)).toContain("Airbnb rent");           // still in the history
+    expect(s.month.byCategory["cat-stay"] ?? 0).toBe(0);                      // not counted in the category
+    expect(s.month.tripSpent).toBe(0);
+    expect(summarizeTrip(s.expenses, s.finance, s.trips[0]).total).toBe(0);   // nor in the trip
+    expect(s.month.categorizedSpent).toBe(0);
+    expect(s.month.cashSpent).toBe(0);                                        // paid 2,000, received 2,000
+    expect(friendBalances(s.finance)).toEqual([{ key: "ravi", name: "Ravi", theyOweYou: 0, youOweThem: 0, net: 0 }]);  // balances untouched
+    expect(s.month.mismatch).toBe(0);
+    expect(refundableAmount(await find(rent), s.finance)).toBe(0);
+  });
+
+  it("who sent the money back does not matter, and no settlement has to be touched", async () => {
+    const rent = await addTx(2000, "cat-stay", { kind: "friend_paid", friend: "Ravi" });
+    const settlement = await settle("Ravi", 2000);
+    const before = (await getFinance()).settlements;
+    await addRefund(await find(rent), 2000, stamp(), "Host refunded to my card");
+    expect((await getFinance()).settlements).toEqual(before);
+    expect((await listExpenses(UID)).some((e) => e.$id === settlement)).toBe(true);
+  });
+
+  it("a refund received in a later month fixes the earlier month's spending, and lands as cash in the month it arrived", async () => {
+    const october = new Date(2026, 9, 12, 12).toISOString(), november = new Date(2026, 10, 3, 12).toISOString();
+    const row = await addExpense(UID, { amount: 2000, categoryId: "cat-stay", note: "Airbnb rent", timestamp: october });
+    await replaceExpenseFinanceData(row.$id, { expenseId: row.$id, friend: "Ravi", amount: 2000, originalAmount: 2000, personalShare: 2000, timestamp: october }, [], null);
+    await settle("Ravi", 2000, october);
+    await addRefund(await find(row.$id), 2000, november);
+    const { expenses, finance, trips } = await snapshot();
+    const oct = summarizeMonth(expenses, finance, trips, "2026-10"), nov = summarizeMonth(expenses, finance, trips, "2026-11");
+    expect(oct.categorizedSpent).toBe(0);              // the rent never happened, in the month it was booked
+    expect(oct.cashSpent).toBe(2000);                  // but the money did leave in October
+    expect(nov.cashSpent).toBe(-2000);                 // and came back in November
+    expect(nov.categorizedSpent).toBe(0);
+    expect(oct.mismatch).toBe(0);
+    expect(nov.mismatch).toBe(0);
+    expect(oct.refunds).toEqual({ received: 0, ofMonthExpenses: 2000 });
+    expect(nov.refunds).toEqual({ received: 2000, ofMonthExpenses: 0 });
+  });
+
+  it("a part refund cancels only that part", async () => {
+    const id = await addTx(500, FOOD, { kind: "self" });
+    await addRefund(await find(id), 200);
+    const s = await snapshot();
+    expect(s.month.byCategory[FOOD]).toBe(300);
+    expect(s.month.cashSpent).toBe(300);
+    expect(refundableAmount(await find(id), s.finance)).toBe(300);
+    await addRefund(await find(id), 300);               // refund the rest later
+    expect((await snapshot()).month.byCategory[FOOD] ?? 0).toBe(0);
+  });
+
+  it("cannot refund more than the expense, in one go or across several", async () => {
+    const id = await addTx(500, FOOD, { kind: "self" });
+    await expect(addRefund(await find(id), 600)).rejects.toThrow(/up to ₹500/);
+    await addRefund(await find(id), 400);
+    await expect(addRefund(await find(id), 150)).rejects.toThrow(/up to ₹100/);
+    await addRefund(await find(id), 100);
+    await expect(addRefund(await find(id), 1)).rejects.toThrow(/already been refunded in full/);
+    await expect(addRefund(await find(id), 0)).rejects.toThrow(/greater than zero/);
+    await expect(addRefund(await find(id), NaN)).rejects.toThrow();
+    await expect(addRefund(await find(id), 1, "not a date")).rejects.toThrow(/valid refund date/);
+  });
+
+  it("on a split bill only your own share can be refunded; the rest belongs to the people you split with", async () => {
+    const id = await addTx(2000, FOOD, { kind: "paid_for_friend", shares: { Asha: 1000 } });
+    await expect(addRefund(await find(id), 1500)).rejects.toThrow(/up to ₹1,000/);
+    await addRefund(await find(id), 1000);
+    const s = await snapshot();
+    expect(s.month.byCategory[FOOD] ?? 0).toBe(0);
+    expect(s.finance.loans[0].amount - s.finance.loans[0].repaid).toBe(1000);   // what Asha owes is unchanged
+    expect(s.month.mismatch).toBe(0);
+  });
+
+  it("a refund on a borrowed-money expense brings cash in without touching what you owe the lender", async () => {
+    const id = await addTx(900, FOOD, { kind: "borrowed", lender: "Meera" });
+    await addRefund(await find(id), 900);
+    const s = await snapshot();
+    expect(s.month.cashSpent).toBe(-900);
+    expect(s.month.byCategory[FOOD] ?? 0).toBe(0);
+    expect(friendBalances(s.finance)[0].youOweThem).toBe(900);
+    expect(s.month.mismatch).toBe(0);
+  });
+
+  it("payments between people cannot be refunded", async () => {
+    await addTx(2000, FOOD, { kind: "friend_paid", friend: "Ravi" });
+    const settlement = await settle("Ravi", 2000);
+    await expect(addRefund(await find(settlement), 100)).rejects.toThrow(/Delete the payment instead/);
+  });
+
+  it("removing a refund puts the spending back", async () => {
+    const id = await addTx(500, FOOD, { kind: "self" });
+    const refund = await addRefund(await find(id), 500);
+    expect((await snapshot()).month.byCategory[FOOD] ?? 0).toBe(0);
+    await removeRefund(refund.id);
+    const s = await snapshot();
+    expect(s.month.byCategory[FOOD]).toBe(500);
+    expect(s.month.cashSpent).toBe(500);
+    expect(s.month.mismatch).toBe(0);
+  });
+
+  it("deleting a refunded expense deletes its refund too, and undo brings both back", async () => {
+    const id = await addTx(500, FOOD, { kind: "self" });
+    await addRefund(await find(id), 200);
+    const before = await snapshot();
+    const { undo } = await deleteTransactions([id], await listExpenses(UID));
+    const gone = await snapshot();
+    expect(gone.finance.refunds).toEqual([]);
+    expect(gone.month.cashSpent).toBe(0);
+    await undoDelete(UID, undo!);
+    const after = await snapshot();
+    expect(after.finance.refunds).toEqual(before.finance.refunds);
+    expect(after.month).toEqual(before.month);
+  });
+
+  it("editing a refunded expense keeps its refund", async () => {
+    const id = await addTx(500, FOOD, { kind: "self" });
+    await addRefund(await find(id), 200);
+    const { updateExpense } = await import("./services/expenses");
+    await updateExpense(id, { amount: 600, categoryId: FOOD, note: "edited", timestamp: stamp() });
+    const s = await snapshot();
+    expect(s.finance.refunds).toHaveLength(1);
+    expect(s.month.byCategory[FOOD]).toBe(400);
+  });
+
+  it("an old finance record with no refunds list loads fine", async () => {
+    store.prefs.finance = JSON.stringify({ salary: 1, loans: [], friendPaidExpenses: [], borrowings: [], settlements: [] });
+    expect((await getFinance()).refunds).toEqual([]);
   });
 });
 
