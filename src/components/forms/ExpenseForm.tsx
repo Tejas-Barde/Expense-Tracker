@@ -13,6 +13,11 @@ import { errorMessage } from "../../lib/errors";
 import { isCatchAll, isSystemCategory } from "../../lib/services/categories";
 import type { Expense, Trip } from "../../types";
 import { evaluateAmount, localDate, money, round2, toLocalInput } from "../../lib/utils";
+import { frequentEntries, lastAmountByNote, splitAmountAndNote } from "../../lib/quickEntry";
+import { isSettlementNote } from "../../lib/services/finance";
+
+/** Starting values for a new transaction, e.g. from a category tile or "Add again". */
+export interface ExpenseDraft { amount?: string; categoryId?: string; note?: string }
 
 type PaymentMode = "self" | "friend_paid" | "paid_for_friend" | "borrowed";
 const NEW_TRIP = "__new__";
@@ -34,9 +39,9 @@ const Field = ({ label, error, hint, children }: { label: string; error?: string
 
 const sameName = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 
-export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () => void; expense?: Expense; onEmi?: () => void }) {
+export default function ExpenseForm({ onClose, expense, onEmi, draft }: { onClose: () => void; expense?: Expense; onEmi?: () => void; draft?: ExpenseDraft }) {
   const { uid, categories, expenses, finance } = useData(); const qc = useQueryClient();
-  const [amount, setAmount] = useState(""); const [categoryId, setCat] = useState(""); const [note, setNote] = useState(""); const [dt, setDt] = useState("");
+  const [amount, setAmount] = useState(draft?.amount ?? ""); const [categoryId, setCat] = useState(draft?.categoryId ?? ""); const [note, setNote] = useState(draft?.note ?? ""); const [dt, setDt] = useState("");
   const [paymentMode, setPaymentMode] = useState<PaymentMode>("self");
   const [friendName, setFriendName] = useState("");
   const [borrowedFrom, setBorrowedFrom] = useState("");
@@ -46,7 +51,7 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
   const [submitted, setSubmitted] = useState(false);
   const [splitMode, setSplitMode] = useState<"equal" | "exact">("equal");
   const [splitFriends, setSplitFriends] = useState<{ name: string; share: string }[]>([]);
-  const categoryTouched = useRef(false);
+  const categoryTouched = useRef(!!draft?.categoryId);
   const loadedFor = useRef<string | null>(null);
   const tripLoadedFor = useRef<string | null>(null);
   const againRef = useRef(false);
@@ -98,6 +103,18 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
   // Most-used categories first, so the one you want is usually the first or second chip. "Other" stays last.
   const orderedCategories = [...visibleCategories].sort((a, b) =>
     Number(isCatchAll(a)) - Number(isCatchAll(b)) || (counts[b.$id] ?? 0) - (counts[a.$id] ?? 0) || a.name.localeCompare(b.name));
+  // Rows that make poor templates: payments between people, EMI postings, and anything split or paid by someone else.
+  const notATemplate = useMemo(() => {
+    const linked = new Set([
+      ...(finance.friendPaidExpenses ?? []).map((item) => item.expenseId),
+      ...finance.loans.map((loan) => loan.expenseId ?? ""),
+      ...(finance.borrowings ?? []).map((item) => item.expenseId ?? ""),
+    ]);
+    return (item: Expense) => isSettlementNote(item.note) || item.$id.startsWith("emi") || linked.has(item.$id);
+  }, [finance]);
+  const quickPicks = useMemo(() => expense ? [] : frequentEntries(expenses, notATemplate)
+    .filter((pick) => categories.some((category) => category.$id === pick.categoryId && !isSystemCategory(category))), [expense, expenses, categories, notATemplate]);
+  const lastAmounts = useMemo(() => lastAmountByNote(expenses, notATemplate), [expenses, notATemplate]);
   const noteCategory = useMemo(() => {
     const known = new Map<string, string>();
     [...expenses].reverse().forEach((item) => { if (item.note.trim()) known.set(item.note.trim().toLocaleLowerCase(), item.categoryId); });
@@ -264,11 +281,25 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
   const yesterdayInput = toLocalInput(yesterday);
   const dateChoice = !dt ? "now" : localDate(new Date(dt).toISOString()) === localDate(yesterday.toISOString()) ? "yesterday" : "custom";
 
-  const onNoteChange = (value: string) => {
+  const onNoteChange = (value: string, fillAmount = true) => {
     setNote(value);
     // A note you have used before brings its category with it, unless you already picked one yourself.
-    const remembered = noteCategory.get(value.trim().toLocaleLowerCase());
+    const key = value.trim().toLocaleLowerCase();
+    const remembered = noteCategory.get(key);
     if (!categoryTouched.current && remembered && categories.some((category) => category.$id === remembered)) setCat(remembered);
+    // ...and its usual amount, when no amount has been typed yet.
+    const usual = lastAmounts.get(key);
+    if (fillAmount && !expense && usual && amount.trim() === "") setAmount(String(usual));
+  };
+  // "67 petrol" typed into the amount field becomes an amount of 67 and a note of "petrol".
+  const onAmountChange = (value: string) => {
+    const parts = !expense && !note.trim() ? splitAmountAndNote(value) : null;
+    if (parts) { setAmount(parts.amount); onNoteChange(parts.note, false); return; }
+    setAmount(value);
+  };
+  const usePick = (pick: { note: string; categoryId: string; amount: number }) => {
+    setAmount(String(pick.amount)); setNote(pick.note); setCat(pick.categoryId); categoryTouched.current = true;
+    requestAnimationFrame(() => amountRef.current?.focus());
   };
 
   const amountLabel = paymentMode === "friend_paid" ? "Your share" : paymentMode === "paid_for_friend" ? "Total paid" : "Amount";
@@ -283,11 +314,11 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
 
   return (
     <Modal title={expense ? "Edit transaction" : "New transaction"} onClose={onClose} footer={
-      <div className={expense ? "" : "grid gap-2 sm:grid-cols-2"}>
+      <div className={expense ? "" : "grid grid-cols-[1.15fr_1fr] gap-2"}>
         <button className="btn w-full disabled:opacity-40" type="submit" form="expense-form" disabled={m.isPending}>
-          {m.isPending ? "Saving…" : expense ? "Save changes" : "Add transaction"}
+          {m.isPending ? "Saving…" : expense ? "Save changes" : "Add"}
         </button>
-        {!expense && <button type="button" className="btn-ghost w-full disabled:opacity-40" disabled={m.isPending} onClick={() => submit(true)}>Save and add another</button>}
+        {!expense && <button type="button" className="btn-ghost w-full text-sm disabled:opacity-40" disabled={m.isPending} onClick={() => submit(true)}>Add &amp; next</button>}
       </div>
     }>
       <form id="expense-form" className="space-y-5" noValidate onSubmit={(event) => { event.preventDefault(); submit(false); }}>
@@ -299,9 +330,26 @@ export default function ExpenseForm({ onClose, expense, onEmi }: { onClose: () =
             <span className="text-sm font-medium">{amountLabel}</span>
             {!expense && onEmi && <button type="button" className="min-h-9 rounded-full px-2.5 text-xs font-semibold text-accent transition hover:bg-accent/10" onClick={onEmi}>Buying on EMI?</button>}
           </div>
-          <AmountInput size="lg" inputRef={amountRef} value={amount} onChange={setAmount} invalid={!!show("amount")} autoFocus={!expense} ariaLabel={amountLabel} quick={[100, 500, 1000]} />
+          <AmountInput size="lg" inputRef={amountRef} value={amount} onChange={onAmountChange} invalid={!!show("amount")} autoFocus={!expense} ariaLabel={amountLabel} quick={[100, 500, 1000]} />
           {show("amount") && <p role="alert" className="mt-1.5 text-xs text-red-300">{show("amount")}</p>}
         </section>
+
+        {quickPicks.length > 0 && (
+          <section aria-label="Quick picks">
+            <p className="mb-1.5 text-xs font-medium uppercase tracking-wide text-mute">Quick picks</p>
+            <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1 [scrollbar-width:none]">
+              {quickPicks.map((pick) => {
+                const category = categories.find((item) => item.$id === pick.categoryId);
+                return (
+                  <button key={pick.note} type="button" className={`${chipBase} ${chipOff} flex shrink-0 items-center gap-2`} onClick={() => usePick(pick)}>
+                    <span className="size-2.5 shrink-0 rounded-full" style={{ background: category?.color ?? "#64748b" }} aria-hidden="true" />
+                    <span className="max-w-[9rem] truncate">{pick.note}</span><span className="num text-xs text-text">{money(pick.amount)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         <fieldset>
           <legend className="mb-1.5 flex items-center gap-1.5 text-sm font-medium">Payment

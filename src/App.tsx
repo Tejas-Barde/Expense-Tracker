@@ -13,7 +13,7 @@ import Modal from "./components/Modal";
 import Auth from "./pages/Auth";
 import Expenses from "./pages/Expenses";
 import Dashboard from "./components/dashboard/Dashboard";
-import ExpenseForm from "./components/forms/ExpenseForm";
+import ExpenseForm, { type ExpenseDraft } from "./components/forms/ExpenseForm";
 import BudgetForm from "./components/forms/BudgetForm";
 import CategoriesManager from "./components/forms/CategoriesManager";
 import Owing from "./pages/Owing";
@@ -58,6 +58,7 @@ function Layout() {
   const confirm = useConfirm();
   const location = useLocation();
   const [modal, setModal] = useState<ModalName>(null);
+  const [draft, setDraft] = useState<ExpenseDraft | undefined>(undefined);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const dayKey = new Date().toDateString();
@@ -82,7 +83,9 @@ function Layout() {
     const ok = await confirm({ title: "Sign out of Ledgerly?", message: "You'll need to sign in again to see your finances.", confirmLabel: "Sign out" });
     if (ok) void logout();
   };
-  const open = (next: Exclude<ModalName, null>) => setModal(next);
+  const open = (next: Exclude<ModalName, null>) => { if (next === "expense") setDraft(undefined); setModal(next); };
+  /** Opens the new-transaction form, optionally pre-filled (a category tile, "Add again"). */
+  const openExpense = (initial?: ExpenseDraft) => { setDraft(initial); setModal("expense"); };
   const go = (path: string) => { setModal(null); navigate(path); };
   return (
     <div className="min-h-dvh md:flex">
@@ -105,7 +108,7 @@ function Layout() {
           <span className="min-w-0"><span className="block truncate text-sm font-medium">{displayName}</span><span className="block text-xs text-mute">Sign out</span></span>
         </button>
       </aside>
-      <main className="mx-auto w-full min-w-0 max-w-5xl flex-1 px-4 pt-5 pb-[calc(8rem+env(safe-area-inset-bottom))] md:p-8 md:pb-10">
+      <main className="mx-auto w-full min-w-0 max-w-5xl flex-1 px-4 pt-5 pb-[calc(10rem+env(safe-area-inset-bottom))] md:p-8 md:pb-10">
         <div className="mb-5 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-medium uppercase tracking-[0.14em] text-mute">This month</p>
@@ -113,12 +116,12 @@ function Layout() {
           </div>
           <button className="btn hidden shrink-0 md:block" onClick={() => open("expense")}>New transaction</button>
         </div>
-        <div key={location.pathname} className="page-enter"><Outlet context={{ openSavings: () => open("savings") }} /></div>
+        <div key={location.pathname} className="page-enter"><Outlet context={{ openSavings: () => open("savings"), openExpense }} /></div>
       </main>
 
       {/* Add button: always in the bottom-right corner, above the tab bar on phones */}
       <button type="button" aria-label="New transaction" onClick={() => open("expense")}
-        className="fab-pulse fixed right-4 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] z-40 grid size-14 place-items-center rounded-full bg-gradient-to-br from-[#5cf0b4] to-[#1fc983] text-[#03110a] shadow-[0_10px_32px_rgba(62,230,161,.45),inset_0_1px_0_rgba(255,255,255,.4)] transition-transform duration-200 hover:scale-105 active:scale-90 md:bottom-8 md:right-8 md:size-16">
+        className="fab fab-pulse fixed right-4 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] z-40 grid size-14 place-items-center rounded-full bg-gradient-to-br from-[#5cf0b4] to-[#1fc983] text-[#03110a] shadow-[0_10px_32px_rgba(62,230,161,.45),inset_0_1px_0_rgba(255,255,255,.4)] transition-transform duration-200 hover:scale-105 active:scale-90 md:bottom-8 md:right-8 md:size-16">
         <svg viewBox="0 0 24 24" className="size-7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       </button>
 
@@ -129,7 +132,7 @@ function Layout() {
         </button>
       </nav>
 
-      {modal === "expense" && <ExpenseForm onClose={() => setModal(null)} onEmi={() => setModal("emi")} />}
+      {modal === "expense" && <ExpenseForm draft={draft} onClose={() => setModal(null)} onEmi={() => setModal("emi")} />}
       {modal === "emi" && <EmiForm onClose={() => setModal(null)} />}
       {modal === "savings" && <SavingsModal onClose={() => setModal(null)} />}
       {modal === "budget" && <BudgetForm onClose={() => setModal(null)} />}
@@ -154,7 +157,7 @@ export default function App() {
     <QueryClientProvider client={qc}><AuthProvider><ConfirmProvider><BrowserRouter>
       <Routes><Route path="/login" element={<Auth />} />
         <Route element={<Layout />}><Route index element={<Dashboard />} /><Route path="history" element={<Expenses />} /><Route path="expenses" element={<Expenses />} /><Route path="owing" element={<Owing />} /><Route path="trips" element={<Trips />} /><Route path="emis" element={<Emis />} /></Route></Routes>
-      <Toaster theme="dark" position="top-center" closeButton duration={4500} gap={10} offset={16} />
+      <Toaster theme="dark" position="top-center" closeButton duration={4500} gap={10} offset="calc(env(safe-area-inset-top) + 12px)" />
     </BrowserRouter></ConfirmProvider></AuthProvider></QueryClientProvider>
   );
 }

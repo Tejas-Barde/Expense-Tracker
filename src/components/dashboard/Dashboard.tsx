@@ -9,6 +9,7 @@ import { isSystemCategory } from "../../lib/services/categories";
 import { standaloneCashFlow, summarizeMonth } from "../../lib/summary";
 import { emiDueLaterThisMonth } from "../../lib/services/emis";
 import { buildSavings } from "../../lib/savingsView";
+import { categoriesByUse } from "../../lib/quickEntry";
 import CountUp from "../CountUp";
 import InfoTip from "../InfoTip";
 
@@ -24,7 +25,7 @@ const signed = (n: number) => `${n < 0 ? "−" : ""}${money(Math.abs(n))}`;
 
 export default function Dashboard({ month }: { month?: Date }) {
   const { categories, expenses, budget, budgets, savingsSettings, finance, trips, emis, loading } = useData(month);
-  const outlet = useOutletContext<{ openSavings?: () => void } | undefined>();
+  const outlet = useOutletContext<{ openSavings?: () => void; openExpense?: (draft?: { categoryId?: string }) => void } | undefined>();
   const dayKey = new Date().toDateString();
   // Stable between renders (so the numbers below are only recomputed when something changes), but still rolls over at midnight.
   const now = useMemo(() => month ?? new Date(), [month, dayKey]);
@@ -73,6 +74,8 @@ export default function Dashboard({ month }: { month?: Date }) {
   const pct = total ? (d.personal / total) * 100 : 0;
   const shares = d.rows.filter((r) => r.spent > 0).sort((a, b) => b.spent - a.spent);
   const rec = d.reconciliation;
+  // Most-used categories first, so the one you want is rarely more than a tap away.
+  const tiles = useMemo(() => categoriesByUse(categories.filter((c) => !isSystemCategory(c)), expenses), [categories, expenses]);
   const bridge = [
     { label: "Receivables created", sign: "−", value: rec.receivableAdded, tip: "Money you lent, or the shares of costs you paid for others. It left your account but isn't your spending." },
     { label: "Receivables collected", sign: "+", value: rec.receivableCollected, tip: "Money others paid back to you." },
@@ -109,6 +112,21 @@ export default function Dashboard({ month }: { month?: Date }) {
           </div>
         </Card>
       </section>
+
+      {!isPastMonth && outlet?.openExpense && tiles.length > 0 && (
+        <Card title="Quick add" tip="Tap a category to add a transaction straight into it.">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+            {tiles.map((category) => (
+              <button key={category.$id} type="button" onClick={() => outlet.openExpense?.({ categoryId: category.$id })}
+                className="chip flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-2xl border border-line bg-white/5 px-1.5 py-2 text-center hover:border-accent/50"
+                aria-label={`Add a ${category.name} transaction`}>
+                <span className="size-2.5 rounded-full" style={{ background: category.color }} aria-hidden="true" />
+                <span className="w-full truncate text-xs font-medium">{category.name}</span>
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <Card title="Reconciliation" tip="How cash outflow becomes personal spend: remove what you lent or paid for others, add what others paid for you, and ignore repayments. The totals always tie out.">
         <dl className="space-y-2 text-sm">
@@ -187,7 +205,7 @@ export default function Dashboard({ month }: { month?: Date }) {
                   return (
                     <div key={r.$id} className="min-w-0">
                       <div className="flex min-w-0 items-center justify-between gap-3 text-sm">
-                        <span className="flex min-w-0 items-center gap-2"><span className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate">{r.name}</span></span>
+                        <span className="flex min-w-0 items-center gap-2"><span className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate">{r.name}</span>{!isPastMonth && outlet?.openExpense && r.$id !== "__trip__" && <button type="button" className="grid size-8 shrink-0 place-items-center rounded-full text-accent hover:bg-accent/10" aria-label={`Add to ${r.name}`} onClick={() => outlet.openExpense?.({ categoryId: r.$id })}>+</button>}</span>
                         <span className="shrink-0 text-right num"><span className="font-medium">{money(r.spent)}</span><span className="ml-2 text-xs text-mute">{share.toFixed(0)}%</span></span>
                       </div>
                       <div role="progressbar" aria-label={`${r.name} share of spend`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)} className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">

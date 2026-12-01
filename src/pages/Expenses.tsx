@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useOutletContext } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Modal from "../components/Modal";
@@ -11,10 +12,13 @@ import { emiLabels } from "../lib/services/emis";
 import { dayLabel, localDate, timeTag, money } from "../lib/utils";
 import Dashboard from "../components/dashboard/Dashboard";
 import ExpenseForm from "../components/forms/ExpenseForm";
+import { toCsv } from "../lib/csv";
 import type { Expense } from "../types";
 
 export default function Expenses() {
   const { uid, categories, expenses, finance, emis } = useData();
+  const outlet = useOutletContext<{ openExpense?: (draft?: { amount?: string; categoryId?: string; note?: string }) => void } | undefined>();
+  const [menuFor, setMenuFor] = useState<Expense | null>(null);
   const emiLabel = useMemo(() => emiLabels(emis), [emis]);
   const qc = useQueryClient();
   const [q, setQ] = useState("");
@@ -42,7 +46,7 @@ export default function Expenses() {
     return expenses.filter((expense) => {
       const date = localDate(expense.timestamp);
       return (!from || date >= from) && (!to || date <= to)
-        && (!search || expense.note.toLowerCase().includes(search)
+        && (!search || expense.note.toLowerCase().includes(search) || String(expense.amount).includes(search.replace(/[₹,]/g, ""))
           || cat(expense.categoryId)?.name.toLowerCase().includes(search)
           || dayLabel(expense.timestamp).toLowerCase().includes(search));
     });
@@ -124,6 +128,28 @@ export default function Expenses() {
     setSettledPrompt({ ids, blocked, links: [...unique.values()], unrecorded: found.some((item) => item.unrecorded) });
   }
 
+  // The floating add button would cover the delete bar while transactions are being selected.
+  useEffect(() => {
+    document.body.toggleAttribute("data-selecting", selectionMode);
+    return () => document.body.removeAttribute("data-selecting");
+  }, [selectionMode]);
+
+  function exportCsv() {
+    const rows = visibleExpenses.map((expense) => {
+      const at = new Date(expense.timestamp);
+      return {
+        date: localDate(expense.timestamp), time: `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`,
+        category: cat(expense.categoryId)?.name ?? "", note: expense.note, amount: expense.amount, yourShare: categorySpend(expense, finance),
+      };
+    });
+    const url = URL.createObjectURL(new Blob(["﻿" + toCsv(rows)], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = `transactions-${localDate(new Date().toISOString())}.csv`;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast.success(`${rows.length} transaction${rows.length === 1 ? "" : "s"} exported`);
+  }
+
   function clearSelection() {
     setSelectedIds(new Set());
     setSelectionMode(false);
@@ -158,10 +184,14 @@ export default function Expenses() {
     <div className="min-w-0 space-y-4">
       <header className="flex items-center justify-between gap-3">
         <div><h2 className="text-xl font-bold">Transactions</h2><p className="text-sm text-mute">Search, filter and manage your transactions.</p></div>
-        <button type="button" className="btn-ghost shrink-0" aria-pressed={selectionMode}
-          onClick={() => selectionMode ? clearSelection() : setSelectionMode(true)}>
-          {selectionMode ? "Done" : "Select"}
-        </button>
+        <div className="flex shrink-0 gap-2">
+          {!selectionMode && <button type="button" className="btn-ghost !px-3 text-sm disabled:opacity-40" disabled={visibleExpenses.length === 0} onClick={exportCsv}
+            aria-label="Export shown transactions as CSV">Export</button>}
+          <button type="button" className="btn-ghost !px-3 text-sm" aria-pressed={selectionMode}
+            onClick={() => selectionMode ? clearSelection() : setSelectionMode(true)}>
+            {selectionMode ? "Done" : "Select"}
+          </button>
+        </div>
       </header>
       <section className="overflow-hidden rounded-xl border border-line bg-panel">
         <button type="button" className="flex min-h-14 w-full items-center justify-between gap-3 px-4 text-left"
@@ -185,7 +215,7 @@ export default function Expenses() {
             ...categories.map((category) => category.name),
           ])].map((suggestion) => <option key={suggestion} value={suggestion} />)}
         </datalist>
-        <input className="input" list="history-search-suggestions" placeholder="Search by note, category or date" value={q}
+        <input className="input" list="history-search-suggestions" placeholder="Search by note, category, amount or date" value={q}
           onChange={(event) => { setQ(event.target.value); clearSelection(); }} />
         <div className="grid grid-cols-2 gap-2 sm:contents">
           <label className="min-w-0 text-xs text-mute sm:text-[0px]">From
@@ -257,14 +287,8 @@ export default function Expenses() {
                   </p>
                 </div>
                 {!selectionMode && (
-                  <div className="flex shrink-0">
-                    {!settlement && <button type="button" className="grid min-h-11 min-w-9 place-items-center rounded-lg text-mute hover:bg-accent/10 hover:text-accent"
-                      aria-label={`${refunded > 0 ? "Manage refund for" : "Record refund for"} ${label}`} onClick={() => setRefundFor(expense)}>↩</button>}
-                    {!settlement && <button type="button" className="grid min-h-11 min-w-9 place-items-center rounded-lg text-mute hover:bg-accent/10 hover:text-accent"
-                      aria-label={`Edit ${label}`} onClick={() => setEditExpense(expense)}>✎</button>}
-                    <button type="button" className="grid min-h-11 min-w-9 place-items-center rounded-lg text-mute hover:bg-red-500/10 hover:text-red-400"
-                      aria-label={`Delete ${label}`} onClick={() => requestDelete([expense.$id])}>🗑</button>
-                  </div>
+                  <button type="button" className="grid size-11 shrink-0 place-items-center rounded-xl text-xl leading-none text-mute hover:bg-white/5 hover:text-text"
+                    aria-label={`Actions for ${label}`} aria-haspopup="dialog" onClick={() => setMenuFor(expense)}>⋯</button>
                 )}
               </article>
             );
@@ -359,6 +383,29 @@ export default function Expenses() {
                   onClick={() => { setSettledPrompt(null); setRefundFor(blocked[0]); }}>Keep it on record: record a refund instead</button>
               )}
               <p className="text-xs text-mute">You can undo this straight afterwards.</p>
+            </div>
+          </Modal>
+        );
+      })()}
+      {menuFor && (() => {
+        const target = menuFor;
+        const isSettlement = /^Settlement (paid to|received from) /i.test(target.note);
+        const refundedAlready = refundedTotal(target.$id, finance) > 0;
+        const close = () => setMenuFor(null);
+        const Action = ({ label, sub, danger, onClick }: { label: string; sub?: string; danger?: boolean; onClick: () => void }) => (
+          <button type="button" onClick={() => { close(); onClick(); }}
+            className={`lift flex min-h-14 w-full flex-col justify-center rounded-2xl border border-line bg-white/[0.04] px-4 text-left ${danger ? "text-red-300" : ""}`}>
+            <span className="text-sm font-semibold">{label}</span>{sub && <span className="text-xs text-mute">{sub}</span>}
+          </button>
+        );
+        return (
+          <Modal title={target.note || cat(target.categoryId)?.name || "Transaction"} onClose={close}>
+            <p className="-mt-1 mb-3 text-sm text-mute">{money(target.amount)} · {cat(target.categoryId)?.name ?? "Uncategorised"} · {dayLabel(target.timestamp)}</p>
+            <div className="space-y-2.5">
+              {!isSettlement && outlet?.openExpense && <Action label="Add again" sub="Same amount, category and note, dated now" onClick={() => outlet.openExpense?.({ amount: String(target.amount), categoryId: target.categoryId, note: target.note })} />}
+              {!isSettlement && <Action label="Edit" onClick={() => setEditExpense(target)} />}
+              {!isSettlement && <Action label={refundedAlready ? "Manage refund" : "Record a refund"} sub="Money that came back for this" onClick={() => setRefundFor(target)} />}
+              <Action label="Delete" danger onClick={() => requestDelete([target.$id])} />
             </div>
           </Modal>
         );
