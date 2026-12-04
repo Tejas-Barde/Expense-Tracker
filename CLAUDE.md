@@ -18,7 +18,7 @@ A personal expense tracker (INR, India) with: transactions, budgets and salary, 
 | Expense rows `{ $id, userId, amount, categoryId, note, timestamp }` | Appwrite table `expenses` (the only real table). Rows are owner-permissioned. | `services/expenses.ts` |
 | categories | Appwrite **account prefs**, key `categories` (JSON string) | `services/categories.ts` |
 | budgets, keyed `YYYY-MM` -> `{ total, limits{catId:amt}, savings?, salary? }` | prefs `budgets` | `services/budgets.ts` |
-| finance: `{ salary, loans, friendPaidExpenses, borrowings, settlements, refunds }` | prefs `finance` | `services/finance.ts` |
+| finance: `{ salary, salaryCredits, loans, friendPaidExpenses, borrowings, settlements, refunds }` | prefs `finance` | `services/finance.ts` |
 | trips `[{ id, name, timestamp, expenseIds[] }]` | prefs `trips` | `services/trips.ts` |
 | EMI plans | prefs `emis` | `services/emis.ts` |
 | savings settings `{ opening, startMonth }` | prefs `savings` | `services/savings.ts` |
@@ -26,7 +26,7 @@ A personal expense tracker (INR, India) with: transactions, budgets and salary, 
 - Every prefs write goes through `prefs.ts`. `mutateJSON(key, fn, fallback)` reads, applies `fn` and writes inside one in-process promise queue. Always use it for read-modify-write. The queue serialises writes within one browser tab only, not across tabs or devices.
 - `src/types.ts` holds all shared types. `src/lib/hooks.ts` `useData(month?)` is the single React Query bundle used by every screen. Query keys: `categories`, `expenses`, `budget`+month, `budget`+`all`, `finance`+uid, `trips`+uid, `savings`+uid, `emis`+uid. After a mutation, invalidate the matching keys.
 - All amounts are floats in rupees. Round with `round2` (utils). `savings.ts` and `emiSchedule.ts` do their maths in integer paise to avoid drift.
-- **Month = the user's local calendar month** (`monthKey(new Date(iso))`). Never use the UTC date part of an ISO string (`localDate` exists for this). EMI dates are plain `yyyy-mm-dd` strings, with arithmetic that is not timezone-dependent.
+- **Month = the user's local month, moved forward by an early salary** (`periodKey(iso, finance.salaryCredits)` in `lib/period.ts`; see section 10a). Use `periodKey` for anything money-related; `monthKey` alone is the plain calendar month. Never use the UTC date part of an ISO string (`localDate` exists for this). EMI dates are plain `yyyy-mm-dd` strings, with arithmetic that is not timezone-dependent.
 
 ## 3. Core model: three numbers per transaction
 
@@ -65,6 +65,7 @@ Every mode creates an expense row, then `replaceExpenseFinanceData(expenseId, fr
 Rules:
 - Amount accepts a calculator expression such as `250+120`, `3*80`, `900/3` (`evaluateAmount`: a plain recursive parser, never `eval`; `5 5` is rejected; result rounded to 2 dp; must be > 0).
 - Split: at least one person; unique names (case-insensitive key, `friendNameKey`); equal split = `round2(total/(n+1))` per friend (your share takes the rounding remainder); exact split = each share > 0 and Σ ≤ total. Duplicate names are merged by key.
+- Name suggestions are ordered by `friendsByUse(finance)`: most dealings first, then most recent.
 - Names are normalised by `normalizeFriendName` (trimmed, single spaces, Title Case). Match people by `friendNameKey` (lower-cased).
 - A remembered **note → category** is applied unless you already chose a category. Trip selection is optional. Typing a new trip name that already exists reuses it. A new expense can be added to one trip only.
 - "Save and add another" keeps who paid, the trip and the date, and clears the rest.
@@ -140,6 +141,14 @@ Rules:
 - **Daily limit** (`suggestedDailyLimit`): `min(budgetLeft, accountLeft) / daysLeftInMonthIncludingToday`, clamped at 0. `budgetLeft = total − personalSpend − emiDueLaterThisMonth` (null if no budget). `accountLeft = (salary − cashOutflow − setAside) − emiDueLaterThisMonth` (null if no salary). Null if both are unknown.
 - **Pace** label: "Over Budget" if spent > total. "Near Limit" if ≥ 90% or ahead of the day-of-month fraction + 10%. Otherwise "On Track". "No budget" if total is 0. A toast warns once above 90% usage.
 
+## 10a. Salary credits and the balance limit
+
+- "+ Salary received" (dashboard salary card, `SalaryModal`, `services/salary.ts`) stores `{month, amount, timestamp}` in `finance.salaryCredits`. `fundedMonth`: credited on day >= 20 pays for the next month, else the same month. One entry per month (recording again replaces it). Future dates are rejected. Undo and Remove exist.
+- An early credit starts the next month **at its timestamp**: expenses, settlements, loans, repayments and refunds from then on count in the new month. The old month completes, so its leftover joins savings. Earlier-dated entries stay in the old month.
+- It also sets `finance.salary`, saves that month's `budget.salary`, and snapshots the old salary on the month that ended.
+- For day-by-day maths (daily limit, pace, trend chart), `periodDate` treats a post-credit payment as the 1st of the new month. EMIs still post on their calendar due date; `emiDueLaterThisMonth(plans, now, month)` takes the current period.
+- **Balance limit** (`lib/balance.ts` `overBalance`): a self-paid or split expense, or a "paid to friend" settlement, cannot take more than `salary − cashSpent − setAside` of the **current** month. Not applied to friend-paid or borrowed entries, past months, EMI postings, standalone loans, undo, or when salary is 0. An edit may always keep or lower its cost.
+
 ## 11. Savings (`savings.ts`, `savingsView.ts`, `SavingsModal.tsx`)
 
 - **Set aside** (`budget.savings`) leaves the salary immediately (moved to another account). "Add to savings" increments it. The modal can set an exact value, and undo restores the old value.
@@ -164,6 +173,7 @@ Rules:
 ## 13. UI map
 
 - `src/App.tsx`: router and layout (bottom tab bar on mobile; sidebar on wide screens), modals for expense, budget, categories, EMI and savings. Routes: `/login`, `/` (Dashboard), `/history` (Transactions), `/owing` (Balances), `/trips`, EMI page. Triggers `materializeDueEmis` on load.
+- Dashboard "Spend by category" rows expand to list that category's (or Trips') transactions with your share.
 - `components/dashboard/Dashboard.tsx`: the summary cards, the "bridge" explaining cash outflow vs personal spend (receivables, payables, refunds, unrecorded repayments), daily limit, trend chart, category pie and bars, savings card. It can render a past month (`month` prop). `pages/Expenses.tsx` embeds last month's overview.
 - `pages/Expenses.tsx`: search, date filter, day groups ("Personal spend" per day = Σ categorySpend), selection mode and bulk delete, per-row refund / edit / delete.
 - Shared pieces: `Modal`, `Confirm` (`useConfirm`), `AmountInput` (calculator input with on-screen + − × ÷ = keys, because phone number pads have none), `InfoTip`, `CountUp`.

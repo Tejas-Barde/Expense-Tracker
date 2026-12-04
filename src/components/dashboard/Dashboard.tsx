@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import { toast } from "sonner";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Legend, LineChart, Line, CartesianGrid } from "recharts";
@@ -12,6 +12,9 @@ import { buildSavings } from "../../lib/savingsView";
 import { categoriesByUse } from "../../lib/quickEntry";
 import CountUp from "../CountUp";
 import InfoTip from "../InfoTip";
+import SalaryModal from "../SalaryModal";
+import { periodDate, periodKey } from "../../lib/period";
+import type { Expense } from "../../types";
 
 const Card = ({ title, tip: info, children, className = "", glow = false }: { title: ReactNode; tip?: ReactNode; children: ReactNode; className?: string; glow?: boolean }) => (
   <section className={`lift min-w-0 rounded-2xl border border-line bg-panel p-4 ${glow ? "glow-card" : ""} ${className}`}>
@@ -28,44 +31,57 @@ export default function Dashboard({ month }: { month?: Date }) {
   const outlet = useOutletContext<{ openSavings?: () => void; openExpense?: (draft?: { categoryId?: string }) => void } | undefined>();
   const dayKey = new Date().toDateString();
   // Stable between renders (so the numbers below are only recomputed when something changes), but still rolls over at midnight.
-  const now = useMemo(() => month ?? new Date(), [month, dayKey]);
+  // After an early salary, today counts as the 1st of the new month.
+  const credits = finance.salaryCredits;
+  const now = useMemo(() => month ?? periodDate(new Date(), credits), [month, dayKey, credits]);
   const mk = monthKey(now), warned = useRef(false);
-  const isPastMonth = !!month && mk !== monthKey(new Date());
+  const isPastMonth = !!month && mk !== periodKey(new Date(), credits);
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const [showSalary, setShowSalary] = useState(false);
+  const credit = credits?.find((item) => item.month === mk);
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
 
   const d = useMemo(() => {
     const summary = summarizeMonth(expenses, finance, trips, mk);
     const monthExpenses = summary.expensesInMonth;
     const { byCategory: byCat, tripSpent, categorizedSpent: personal, cashSpent: outflow, reconciliation, mismatch, unrecorded, refunds } = summary;
-    const sameDay = (iso: string) => new Date(iso).toDateString() === now.toDateString();
+    const sameDay = (iso: string) => new Date(iso).toDateString() === new Date().toDateString();
     const todayPersonal = monthExpenses.filter((expense) => sameDay(expense.timestamp)).reduce((sum, expense) => sum + categorySpend(expense, finance), 0);
     const rows = [
       ...categories.filter((c) => !isSystemCategory(c)).map((c) => ({ ...c, spent: byCat[c.$id] ?? 0, budget: budget?.limits[c.$id] ?? 0 })),
       { $id: "__trip__", userId: "", name: "Trips", color: "#a78bfa", isDefault: false, spent: tripSpent, budget: 0 },
     ];
+    // The transactions behind each category row, newest first.
+    const tripIds = new Set(trips.flatMap((trip) => trip.expenseIds));
+    const items: Record<string, { expense: Expense; share: number }[]> = {};
+    for (const expense of [...monthExpenses].sort((a, b) => b.timestamp.localeCompare(a.timestamp))) {
+      const share = categorySpend(expense, finance);
+      if (share > 0) (items[tripIds.has(expense.$id) ? "__trip__" : expense.categoryId] ??= []).push({ expense, share });
+    }
     const balances = friendBalances(finance);
     const receivable = balances.reduce((sum, row) => sum + row.theyOweYou, 0);
     const payable = balances.reduce((sum, row) => sum + row.youOweThem, 0);
     let cashCum = 0, personalCum = 0;
     const trend = Array.from({ length: isPastMonth ? daysInMonth : now.getDate() }, (_, i) => {
-      const day = monthExpenses.filter((e) => new Date(e.timestamp).getDate() === i + 1);
+      const dayOf = (iso: string) => periodDate(new Date(iso), finance.salaryCredits).getDate();
+      const day = monthExpenses.filter((e) => dayOf(e.timestamp) === i + 1);
       cashCum += day.reduce((s, e) => s + accountCashFlow(e, finance), 0)
-        + standaloneCashFlow(finance, (iso) => monthKey(new Date(iso)) === mk && new Date(iso).getDate() === i + 1);
+        + standaloneCashFlow(finance, (iso) => periodKey(iso, finance.salaryCredits) === mk && dayOf(iso) === i + 1);
       personalCum += day.reduce((s, e) => s + categorySpend(e, finance), 0);
       return { day: i + 1, personal: Math.round(personalCum * 100) / 100, outflow: Math.round(cashCum * 100) / 100 };
     });
-    return { outflow, personal, tripSpent, reconciliation, mismatch, unrecorded, refunds, todayPersonal, rows, receivable, payable, net: receivable - payable, trend,
+    return { items, outflow, personal, tripSpent, reconciliation, mismatch, unrecorded, refunds, todayPersonal, rows, receivable, payable, net: receivable - payable, trend,
       top: [...rows].sort((a, b) => b.spent - a.spent)[0] };
   }, [expenses, categories, budget, finance, trips, mk, isPastMonth, daysInMonth, now]);
 
-  const savings = useMemo(() => buildSavings({ expenses, finance, trips, budgets, settings: savingsSettings, currentMonth: monthKey() }), [expenses, finance, trips, budgets, savingsSettings]);
+  const savings = useMemo(() => buildSavings({ expenses, finance, trips, budgets, settings: savingsSettings, currentMonth: periodKey(new Date(), finance.salaryCredits) }), [expenses, finance, trips, budgets, savingsSettings]);
   const monthEnd = month ? new Date(month.getFullYear(), month.getMonth() + 1, 0) : now;
   const total = budget?.total ?? 0;
   const setAside = Math.max(budget?.savings ?? 0, 0);
   const salary = isPastMonth ? (budget?.salary ?? finance.salary) : finance.salary;
   // Remaining salary follows the bank balance: salary, minus cash outflow, minus what has been moved to the savings account.
   const remaining = salary - d.outflow - setAside;
-  const emiLater = isPastMonth ? { total: 0, count: 0 } : emiDueLaterThisMonth(emis, now);
+  const emiLater = isPastMonth ? { total: 0, count: 0 } : emiDueLaterThisMonth(emis, new Date(), mk);
   const limit = isPastMonth ? null : suggestedDailyLimit({
     budgetLeft: total > 0 ? total - d.personal - emiLater.total : null,
     accountLeft: finance.salary > 0 ? remaining - emiLater.total : null,
@@ -151,7 +167,10 @@ export default function Dashboard({ month }: { month?: Date }) {
       </Card>
 
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-5" aria-label="Key figures">
-        <Card title="Monthly salary"><p className="text-xl font-bold"><CountUp value={salary} /></p><p className="mt-0.5 text-xs text-mute">{salary > 0 ? "Per month" : "Not set"}</p></Card>
+        <Card title="Monthly salary"><p className="text-xl font-bold"><CountUp value={salary} /></p>
+          <p className="mt-0.5 text-xs text-mute">{credit ? `Received ${new Date(credit.timestamp).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : salary > 0 ? "Per month" : "Not set"}</p>
+          {!isPastMonth && <button type="button" className="mt-1 min-h-8 rounded-full text-xs font-semibold text-accent transition hover:underline" onClick={() => setShowSalary(true)}>+ Salary received</button>}
+        </Card>
         <Card title={isPastMonth ? "Average per day" : "Daily limit"} tip={isPastMonth ? undefined : "The lower of your remaining budget and your remaining salary, divided by the days left this month. EMIs still due this month are set aside first."}>
           <p className="text-xl font-bold">{isPastMonth ? <CountUp value={d.personal / daysInMonth} format={(n) => money(Math.round(n))} /> : limit ? <CountUp value={limit.perDay} format={(n) => money(Math.round(n))} /> : "—"}</p>
           <p className={`mt-0.5 text-xs ${!isPastMonth && limit && d.todayPersonal > limit.perDay ? "text-red-300" : "text-mute"}`}>
@@ -191,7 +210,7 @@ export default function Dashboard({ month }: { month?: Date }) {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="Spend by category">
           {shares.length === 0 ? <p className="py-8 text-center text-sm text-mute">Your spending by category will appear here.</p> : (
-            <div className="grid min-w-0 items-center gap-4 md:grid-cols-2">
+            <div className="grid min-w-0 items-start gap-4 md:grid-cols-2">
               <div className="hidden min-w-0 md:block">
                 <ResponsiveContainer width="100%" height={220}><PieChart>
                   <Pie data={shares} dataKey="spent" nameKey="name" innerRadius={58} outerRadius={86} paddingAngle={2} stroke="none">
@@ -199,18 +218,29 @@ export default function Dashboard({ month }: { month?: Date }) {
                   <Tooltip {...tooltip} formatter={(v: number) => [money(v), "Spent"]} />
                 </PieChart></ResponsiveContainer>
               </div>
-              <div className="min-w-0 space-y-3 md:max-h-[220px] md:overflow-y-auto md:overscroll-contain md:pr-2">
+              <div className={`min-w-0 space-y-3 md:overflow-y-auto md:overscroll-contain md:pr-2 ${openRow ? "md:max-h-[420px]" : "md:max-h-[220px]"}`}>
                 {shares.map((r) => {
                   const share = (r.spent / (d.personal || 1)) * 100;
                   return (
                     <div key={r.$id} className="min-w-0">
                       <div className="flex min-w-0 items-center justify-between gap-3 text-sm">
-                        <span className="flex min-w-0 items-center gap-2"><span className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate">{r.name}</span>{!isPastMonth && outlet?.openExpense && r.$id !== "__trip__" && <button type="button" className="grid size-8 shrink-0 place-items-center rounded-full text-accent hover:bg-accent/10" aria-label={`Add to ${r.name}`} onClick={() => outlet.openExpense?.({ categoryId: r.$id })}>+</button>}</span>
+                        <span className="flex min-w-0 items-center gap-1"><button type="button" className="flex min-h-8 min-w-0 items-center gap-2 text-left" aria-expanded={openRow === r.$id} onClick={() => setOpenRow(openRow === r.$id ? null : r.$id)}><span className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate">{r.name}</span><span aria-hidden="true" className={`shrink-0 text-mute transition-transform ${openRow === r.$id ? "rotate-180" : ""}`}>▾</span></button>{!isPastMonth && outlet?.openExpense && r.$id !== "__trip__" && <button type="button" className="grid size-8 shrink-0 place-items-center rounded-full text-accent hover:bg-accent/10" aria-label={`Add to ${r.name}`} onClick={() => outlet.openExpense?.({ categoryId: r.$id })}>+</button>}</span>
                         <span className="shrink-0 text-right num"><span className="font-medium">{money(r.spent)}</span><span className="ml-2 text-xs text-mute">{share.toFixed(0)}%</span></span>
                       </div>
                       <div role="progressbar" aria-label={`${r.name} share of spend`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)} className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
                         <div className="h-full rounded-full transition-[width] duration-700" style={{ width: `${Math.min(share, 100)}%`, background: r.color }} />
                       </div>
+                      {openRow === r.$id && (
+                        <ul className="expand-in mt-2 divide-y divide-white/10 rounded-xl border border-line bg-black/20">
+                          {(d.items[r.$id] ?? []).map(({ expense, share: mine }) => (
+                            <li key={expense.$id} className="flex items-baseline justify-between gap-3 px-3 py-2 text-xs">
+                              <span className="min-w-0"><span className="block truncate text-text">{expense.note.trim() || "No note"}</span>
+                                <span className="block text-mute">{new Date(expense.timestamp).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}{r.$id === "__trip__" ? ` · ${categories.find((c) => c.$id === expense.categoryId)?.name ?? "Uncategorised"}` : ""}{expense.amount - mine > 0.004 ? ` · your share of ${money(expense.amount)}` : ""}</span></span>
+                              <span className="shrink-0 font-medium num">{money(mine)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   );
                 })}
@@ -236,6 +266,7 @@ export default function Dashboard({ month }: { month?: Date }) {
           <div key={r.$id}><div className="flex justify-between text-sm"><span>{r.name}</span><span className="text-mute num">{money(r.spent)} / {money(r.budget)}</span></div>
             <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10"><div className={`h-2 rounded-full transition-[width] duration-700 ${barColor(x)}`} style={{ width: `${Math.min(x, 100)}%` }} /></div></div>); })}
         {!d.rows.some((r) => r.budget > 0) && <p className="text-sm text-mute">Set category limits under Budget & salary to track them here.</p>}</div></Card>
+      {showSalary && <SalaryModal onClose={() => setShowSalary(false)} />}
     </div>
   );
 }

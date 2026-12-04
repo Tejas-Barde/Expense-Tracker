@@ -12,6 +12,18 @@ export const listBudgets = () => getJSON<Stored>("budgets", {});
 export async function saveBudget(_uid: string, monthYear: string, total: number, limits: Record<string, number>, _id: string | null, savings = 0, salary?: number) {
   await mutateJSON<Stored>("budgets", (all) => ({ ...all, [monthYear]: { ...all[monthYear], total, limits, savings, ...(salary !== undefined ? { salary } : {}) } }), {});
 }
+/** Records a month's salary, leaving its budget as it is. */
+export async function setMonthSalary(monthYear: string, salary: number) {
+  await mutateJSON<Stored>("budgets", (all) => ({ ...all, [monthYear]: { ...(all[monthYear] ?? { total: 0, limits: {} }), salary } }), {});
+}
+/** Puts the named months back to how they were in `before`. */
+export async function restoreBudgets(before: Stored, months: string[]) {
+  await mutateJSON<Stored>("budgets", (all) => {
+    const result = { ...all };
+    for (const month of months) { if (before[month]) result[month] = before[month]; else delete result[month]; }
+    return result;
+  }, {});
+}
 /** Adds to what has been set aside this month, leaving the rest of the month's budget as it is. */
 export async function addToSavings(monthYear: string, amount: number) {
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");

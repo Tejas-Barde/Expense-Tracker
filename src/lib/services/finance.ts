@@ -41,6 +41,7 @@ export async function getFinance(): Promise<FinanceData> {
       };
     }) : [],
     settlements: Array.isArray(data.settlements) ? data.settlements : [],
+    salaryCredits: Array.isArray(data.salaryCredits) ? data.salaryCredits : [],
     refunds: Array.isArray(data.refunds) ? data.refunds.filter((item) => item && typeof item.expenseId === "string" && Number.isFinite(item.amount)) : [],
     borrowings: Array.isArray(data.borrowings) ? data.borrowings.map((item) => ({
       ...item,
@@ -440,6 +441,27 @@ export async function replaceExpenseFinanceData(
 export function normalizeFriendName(name: string) {
   return name.trim().replace(/\s+/g, " ")
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+/** Everyone you have dealt with, the people you deal with most first (latest dealing breaks a tie). */
+export function friendsByUse(finance: FinanceData): string[] {
+  const people = new Map<string, { name: string; count: number; last: string }>();
+  const entries = [
+    ...finance.loans.map((item) => [item.friend, item.timestamp]),
+    ...(finance.friendPaidExpenses ?? []).map((item) => [item.friend, item.timestamp]),
+    ...(finance.borrowings ?? []).map((item) => [item.lender, item.timestamp]),
+    ...(finance.settlements ?? []).map((item) => [item.friend, item.timestamp]),
+  ];
+  for (const [raw, timestamp] of entries) {
+    const name = normalizeFriendName(raw);
+    if (!name) continue;
+    const key = name.toLocaleLowerCase();
+    const person = people.get(key) ?? { name, count: 0, last: "" };
+    person.count += 1;
+    if (timestamp > person.last) person.last = timestamp;
+    people.set(key, person);
+  }
+  return [...people.values()].sort((a, b) => b.count - a.count || b.last.localeCompare(a.last) || a.name.localeCompare(b.name)).map((person) => person.name);
 }
 
 export function friendNameKey(name: string) {

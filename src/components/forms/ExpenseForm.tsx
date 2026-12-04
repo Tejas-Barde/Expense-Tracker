@@ -6,7 +6,7 @@ import AmountInput from "../AmountInput";
 import InfoTip from "../InfoTip";
 import { useData } from "../../lib/hooks";
 import { addExpense, deleteExpense, updateExpense } from "../../lib/services/expenses";
-import { friendNameKey, normalizeFriendName, refundedTotal, removeExpenseFinanceData, replaceExpenseFinanceData, restoreFinanceData } from "../../lib/services/finance";
+import { friendNameKey, friendsByUse, normalizeFriendName, refundedTotal, removeExpenseFinanceData, replaceExpenseFinanceData, restoreFinanceData } from "../../lib/services/finance";
 import { addExpenseToTrip, createTrip, listTrips, moveExpenseToTrip, removeExpensesFromTrips } from "../../lib/services/trips";
 import { captureState, undoCreate, undoEdit } from "../../lib/services/transactions";
 import { errorMessage } from "../../lib/errors";
@@ -15,6 +15,7 @@ import type { Expense, Trip } from "../../types";
 import { evaluateAmount, localDate, money, round2, toLocalInput } from "../../lib/utils";
 import { frequentEntries, lastAmountByNote, splitAmountAndNote } from "../../lib/quickEntry";
 import { isSettlementNote } from "../../lib/services/finance";
+import { overBalance } from "../../lib/balance";
 
 /** Starting values for a new transaction, e.g. from a category tile or "Add again". */
 export interface ExpenseDraft { amount?: string; categoryId?: string; note?: string }
@@ -40,7 +41,7 @@ const Field = ({ label, error, hint, children }: { label: string; error?: string
 const sameName = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 
 export default function ExpenseForm({ onClose, expense, onEmi, draft }: { onClose: () => void; expense?: Expense; onEmi?: () => void; draft?: ExpenseDraft }) {
-  const { uid, categories, expenses, finance } = useData(); const qc = useQueryClient();
+  const { uid, categories, expenses, finance, budget, trips: savedTrips } = useData(); const qc = useQueryClient();
   const [amount, setAmount] = useState(draft?.amount ?? ""); const [categoryId, setCat] = useState(draft?.categoryId ?? ""); const [note, setNote] = useState(draft?.note ?? ""); const [dt, setDt] = useState("");
   const [paymentMode, setPaymentMode] = useState<PaymentMode>("self");
   const [friendName, setFriendName] = useState("");
@@ -136,6 +137,12 @@ export default function ExpenseForm({ onClose, expense, onEmi, draft }: { onClos
     else if (splitMode === "exact" && splitFriends.some((person) => !(parseFloat(person.share) > 0))) errors.split = "Enter an amount greater than zero for each person.";
     else if (splitMode === "exact" && exactShares > expenseAmount + 0.001) errors.split = `The amounts add up to ${money(exactShares)}, which is more than the total of ${money(expenseAmount)}.`;
   }
+  // A payment from your own account cannot be larger than what is left of this month's salary. Paid-for-me and
+  // borrowed entries take nothing from the account.
+  const cashNeeded = (paymentMode === "self" || paymentMode === "paid_for_friend") && expenseAmount > 0 ? expenseAmount : 0;
+  const shortfall = errors.amount || errors.date ? null
+    : overBalance({ expenses, finance, trips: savedTrips, setAside: budget?.savings ?? 0 }, cashNeeded, dt ? new Date(dt).toISOString() : new Date().toISOString(), expense);
+  if (shortfall) errors.amount = shortfall;
   const valid = Object.keys(errors).length === 0;
   const show = (key: string) => (submitted ? errors[key] : undefined);
 
@@ -268,11 +275,7 @@ export default function ExpenseForm({ onClose, expense, onEmi, draft }: { onClos
     m.mutate();
   };
 
-  const friendSuggestions = [...new Set([
-    ...finance.loans.map((loan) => normalizeFriendName(loan.friend)),
-    ...(finance.friendPaidExpenses ?? []).map((debt) => normalizeFriendName(debt.friend)),
-    ...(finance.borrowings ?? []).map((borrowing) => normalizeFriendName(borrowing.lender)),
-  ].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const friendSuggestions = friendsByUse(finance);
   const noteSuggestions = [...new Set(expenses.map((item) => item.note.trim()).filter(Boolean))].slice(0, 30);
   const mode = MODES.find((item) => item.value === paymentMode)!;
   const yourShare = Math.max(expenseAmount - (splitMode === "equal"
@@ -330,8 +333,8 @@ export default function ExpenseForm({ onClose, expense, onEmi, draft }: { onClos
             <span className="text-sm font-medium">{amountLabel}</span>
             {!expense && onEmi && <button type="button" className="min-h-9 rounded-full px-2.5 text-xs font-semibold text-accent transition hover:bg-accent/10" onClick={onEmi}>Buying on EMI?</button>}
           </div>
-          <AmountInput size="lg" inputRef={amountRef} value={amount} onChange={onAmountChange} invalid={!!show("amount")} autoFocus={!expense} ariaLabel={amountLabel} quick={[100, 500, 1000]} />
-          {show("amount") && <p role="alert" className="mt-1.5 text-xs text-red-300">{show("amount")}</p>}
+          <AmountInput size="lg" inputRef={amountRef} value={amount} onChange={onAmountChange} invalid={!!(shortfall || show("amount"))} autoFocus={!expense} ariaLabel={amountLabel} quick={[100, 500, 1000]} />
+          {(shortfall || show("amount")) && <p role="alert" className="mt-1.5 text-xs text-red-300">{shortfall || show("amount")}</p>}
         </section>
 
         {quickPicks.length > 0 && (

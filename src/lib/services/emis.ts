@@ -157,9 +157,9 @@ export function emiLabels(plans: EmiPlan[]) {
 }
 
 /** Payments still to come later this month. They will leave the account, so the daily limit should expect them. */
-export function emiDueLaterThisMonth(plans: EmiPlan[], now = new Date()) {
+export function emiDueLaterThisMonth(plans: EmiPlan[], now = new Date(), month?: string) {
   const today = todayString(now);
-  const monthPrefix = today.slice(0, 7);
+  const monthPrefix = month ?? today.slice(0, 7);
   let total = 0, count = 0;
   for (const plan of plans) {
     const items = [

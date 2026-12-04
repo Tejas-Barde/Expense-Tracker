@@ -46,8 +46,12 @@ export interface Trip {
  * own share, wherever the refund came from, and counts as money received on its date.
  */
 export interface Refund { id: string; expenseId: string; amount: number; timestamp: string; note?: string }
+/** A salary that arrived. `month` (yyyy-mm) is the month it pays for. */
+export interface SalaryCredit { month: string; amount: number; timestamp: string }
+
 export interface FinanceData {
   salary: number;
+  salaryCredits?: SalaryCredit[];
   loans: Loan[];
   friendPaidExpenses?: FriendPaidExpense[];
   settlements?: Settlement[];

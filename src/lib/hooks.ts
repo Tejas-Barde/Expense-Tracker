@@ -8,12 +8,15 @@ import { getFinance } from "./services/finance";
 import { listTrips } from "./services/trips";
 import { listEmis } from "./services/emis";
 import { monthKey } from "./utils";
+import { periodKey } from "./period";
 export function useData(month?: Date) {
-  const uid = useAuth().user!.$id, mk = monthKey(month);
+  const uid = useAuth().user!.$id;
+  const f = useQuery({ queryKey: ["finance", uid], queryFn: getFinance });
+  // "This month" moves on early once next month's salary has arrived.
+  const mk = month ? monthKey(month) : periodKey(new Date(), f.data?.salaryCredits);
   const c = useQuery({ queryKey: ["categories"], queryFn: () => listCategories(uid) });
   const e = useQuery({ queryKey: ["expenses"], queryFn: () => listExpenses(uid) });
   const b = useQuery({ queryKey: ["budget", mk], queryFn: () => getBudget(uid, mk) });
-  const f = useQuery({ queryKey: ["finance", uid], queryFn: getFinance });
   const t = useQuery({ queryKey: ["trips", uid], queryFn: () => listTrips(uid) });
   const ba = useQuery({ queryKey: ["budget", "all"], queryFn: listBudgets });
   const sv = useQuery({ queryKey: ["savings", uid], queryFn: () => getSavingsSettings(monthKey()) });

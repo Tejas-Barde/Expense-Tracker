@@ -8,8 +8,9 @@ import { useData } from "../lib/hooks";
 import { buildSavings } from "../lib/savingsView";
 import { addToSavings, setMonthSavings } from "../lib/services/budgets";
 import { saveSavingsSettings } from "../lib/services/savings";
+import { periodKey } from "../lib/period";
 import { errorMessage } from "../lib/errors";
-import { evaluateAmount, money, monthKey, round2 } from "../lib/utils";
+import { evaluateAmount, money, round2 } from "../lib/utils";
 
 const monthName = (month: string) => new Date(`${month}-01T00:00:00`).toLocaleDateString("en-US", { month: "short", year: "numeric" });
 
@@ -17,7 +18,7 @@ const monthName = (month: string) => new Date(`${month}-01T00:00:00`).toLocaleDa
 export default function SavingsModal({ onClose }: { onClose: () => void }) {
   const { expenses, finance, trips, budgets, savingsSettings } = useData();
   const qc = useQueryClient();
-  const currentMonth = monthKey();
+  const currentMonth = periodKey(new Date(), finance.salaryCredits);
   const savings = useMemo(() => buildSavings({ expenses, finance, trips, budgets, settings: savingsSettings, currentMonth }), [expenses, finance, trips, budgets, savingsSettings, currentMonth]);
   const [amount, setAmount] = useState("");
   const [opening, setOpening] = useState(String(savingsSettings.opening || ""));

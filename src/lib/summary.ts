@@ -1,6 +1,7 @@
 import type { Expense, FinanceData, Trip } from "../types";
 import { accountCashFlow, categorySpend, refundEffect } from "./services/finance";
-import { monthKey, round2 } from "./utils";
+import { round2 } from "./utils";
+import { periodKey } from "./period";
 
 /**
  * What changed in "who owes whom" during a month. This is what separates the two spending numbers:
@@ -22,7 +23,7 @@ export interface Reconciliation {
 }
 
 export function reconcileMonth(finance: FinanceData, mk: string): Reconciliation {
-  const inMonth = (iso: string) => monthKey(new Date(iso)) === mk;
+  const inMonth = (iso: string) => periodKey(iso, finance.salaryCredits) === mk;
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
   const paymentsIn = (payments?: { amount: number; timestamp: string }[]) => sum((payments ?? []).filter((payment) => inMonth(payment.timestamp)).map((payment) => payment.amount));
   const debts = finance.friendPaidExpenses ?? [];
@@ -59,9 +60,9 @@ export interface MonthSummary {
   mismatch: number;
 }
 
-export function expensesInMonth(expenses: Expense[], mk: string) {
-  // Always the user's local month: the UTC date in an ISO string can fall in the neighbouring month.
-  return expenses.filter((expense) => monthKey(new Date(expense.timestamp)) === mk);
+export function expensesInMonth(expenses: Expense[], mk: string, credits?: FinanceData["salaryCredits"]) {
+  // The user's local month (moved forward by an early salary): the UTC date in an ISO string can fall in the neighbouring month.
+  return expenses.filter((expense) => periodKey(expense.timestamp, credits) === mk);
 }
 
 /**
@@ -93,9 +94,10 @@ export function standaloneCashFlow(finance: FinanceData, inPeriod: (iso: string)
 }
 
 export function summarizeMonth(expenses: Expense[], finance: FinanceData, trips: Trip[], mk: string): MonthSummary {
-  const month = expensesInMonth(expenses, mk);
+  const month = expensesInMonth(expenses, mk, finance.salaryCredits);
+  const inMonth = (iso: string) => periodKey(iso, finance.salaryCredits) === mk;
   const tripExpenseIds = new Set(trips.flatMap((trip) => trip.expenseIds));
-  const standalone = standaloneCashFlow(finance, (iso) => monthKey(new Date(iso)) === mk);
+  const standalone = standaloneCashFlow(finance, inMonth);
   const cashSpent = month.reduce((sum, expense) => sum + accountCashFlow(expense, finance), 0) + standalone;
   const byCategory: Record<string, number> = {};
   let tripSpent = 0;
@@ -106,10 +108,10 @@ export function summarizeMonth(expenses: Expense[], finance: FinanceData, trips:
   }
   const categorizedSpent = Object.values(byCategory).reduce((sum, value) => sum + value, 0) + tripSpent;
   const reconciliation = reconcileMonth(finance, mk);
-  const refundsReceived = round2((finance.refunds ?? []).filter((item) => monthKey(new Date(item.timestamp)) === mk).reduce((sum, item) => sum + item.amount, 0));
+  const refundsReceived = round2((finance.refunds ?? []).filter((item) => inMonth(item.timestamp)).reduce((sum, item) => sum + item.amount, 0));
   const refundsOfMonth = round2(month.reduce((sum, expense) => sum + refundEffect(expense, finance), 0));
   const mismatch = round2(categorizedSpent - (cashSpent - reconciliation.netChange + refundsReceived - refundsOfMonth));
-  return { cashSpent: round2(cashSpent), byCategory, tripSpent, categorizedSpent: round2(categorizedSpent), expensesInMonth: month, reconciliation, mismatch, refunds: { received: refundsReceived, ofMonthExpenses: refundsOfMonth }, unrecorded: unrecordedRepayments(finance, (iso) => monthKey(new Date(iso)) === mk) };
+  return { cashSpent: round2(cashSpent), byCategory, tripSpent, categorizedSpent: round2(categorizedSpent), expensesInMonth: month, reconciliation, mismatch, refunds: { received: refundsReceived, ofMonthExpenses: refundsOfMonth }, unrecorded: unrecordedRepayments(finance, inMonth) };
 }
 
 /** Category split of a single trip, using only the user's own share of each expense. */

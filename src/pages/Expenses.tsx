@@ -11,6 +11,7 @@ import RefundDialog from "../components/RefundDialog";
 import { emiLabels } from "../lib/services/emis";
 import { dayLabel, localDate, timeTag, money } from "../lib/utils";
 import Dashboard from "../components/dashboard/Dashboard";
+import { periodDate } from "../lib/period";
 import ExpenseForm from "../components/forms/ExpenseForm";
 import { toCsv } from "../lib/csv";
 import type { Expense } from "../types";
@@ -31,10 +32,11 @@ export default function Expenses() {
   const [editExpense, setEditExpense] = useState<Expense | null>(null);
   const [refundFor, setRefundFor] = useState<Expense | null>(null);
   const [showPreviousMonth, setShowPreviousMonth] = useState(false);
+  // "Last month" is the one before the current month, which an early salary moves forward.
   const previousMonth = useMemo(() => {
-    const now = new Date();
+    const now = periodDate(new Date(), finance.salaryCredits);
     return new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  }, []);
+  }, [finance.salaryCredits]);
   const previousMonthLabel = previousMonth.toLocaleDateString("en-US", { month: "long", year: "numeric" });
   const cat = (id: string) => categories.find((category) => category.$id === id);
   const personalAmount = (expense: typeof expenses[number]) => {

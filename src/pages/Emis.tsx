@@ -17,7 +17,7 @@ const prettyDate = (date: string) => {
 };
 
 export default function Emis() {
-  const { emis, expenses, categories, loading } = useData();
+  const { emis, expenses, categories, loading, mk } = useData();
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [adding, setAdding] = useState(false);
@@ -27,7 +27,7 @@ export default function Emis() {
   const today = todayString();
   const existing = new Set(expenses.map((expense) => expense.$id));
   const refresh = () => { qc.invalidateQueries({ queryKey: ["emis"] }); qc.invalidateQueries({ queryKey: ["expenses"] }); };
-  const later = emiDueLaterThisMonth(emis);
+  const later = emiDueLaterThisMonth(emis, new Date(), mk);
   const totalRemaining = emis.reduce((sum, plan) => sum + emiProgress(plan).remaining, 0);
   const active = emis.filter((plan) => !emiProgress(plan).finished);
   const finished = emis.filter((plan) => emiProgress(plan).finished);

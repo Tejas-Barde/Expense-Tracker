@@ -1,0 +1,4 @@
+1.  display frequently used friends name on suggestion instead of showing in alphabetical order
+2. salary gets credited in last working day - so when should I add this entry cause I might be doing old settlements with this new money - suggest a better option to enter salary 
+- my suggestion here on let me add salary on last working day of the month what ever earlier balance i am having will straight go to my savings maintain a total saving display as well,and don't let enter an expense entry greater than 
+3. while displaying section wise amount make a dropdows menu displaying individual expenses of that category     

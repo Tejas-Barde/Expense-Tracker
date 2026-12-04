@@ -3,16 +3,17 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useData } from "../lib/hooks";
 import { money } from "../lib/utils";
-import { deleteBorrowing, deleteLoan, friendBalances, friendNameKey, netPosition, normalizeFriendName, recordFriendSettlement } from "../lib/services/finance";
+import { deleteBorrowing, deleteLoan, friendBalances, friendNameKey, getFinance, netPosition, normalizeFriendName, recordFriendSettlement } from "../lib/services/finance";
 import { addExpense, deleteExpense } from "../lib/services/expenses";
 import { addCategory, listCategories } from "../lib/services/categories";
 import LendingForm from "../components/forms/LendingForm";
 import { useConfirm } from "../components/Confirm";
 import { deleteTransactions } from "../lib/services/transactions";
 import { errorMessage } from "../lib/errors";
+import { overBalance } from "../lib/balance";
 
 export default function Owing() {
-  const { uid, categories, finance, loading } = useData();
+  const { uid, categories, expenses, finance, trips, budget, loading } = useData();
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [showForm, setShowForm] = useState(false);
@@ -20,6 +21,10 @@ export default function Owing() {
   const settlementMutation = useMutation({
     mutationFn: async ({ friend, direction, amount }: { friend: string; direction: "to_friend" | "from_friend"; amount: number }) => {
       let settlementExpenseId: string | null = null;
+      if (direction === "to_friend") {
+        const shortfall = overBalance({ expenses, finance: await getFinance(), trips, setAside: budget?.savings ?? 0 }, amount, new Date().toISOString());
+        if (shortfall) throw new Error(shortfall);
+      }
       const existingCategories = categories.length ? categories : await listCategories(uid);
       let category = existingCategories.find((item) => item.name.toLocaleLowerCase() === "settlements");
       if (!category) {

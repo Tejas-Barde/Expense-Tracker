@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import Modal from "../Modal";
 import { useConfirm } from "../Confirm";
 import { useData } from "../../lib/hooks";
-import { addBorrowing, addLoan, normalizeFriendName } from "../../lib/services/finance";
+import { addBorrowing, addLoan, friendsByUse, normalizeFriendName } from "../../lib/services/finance";
 import { errorMessage } from "../../lib/errors";
 import { money } from "../../lib/utils";
 
@@ -43,11 +43,7 @@ export default function LendingForm({ onClose }: { onClose: () => void }) {
   if (!name) errors.friend = mode === "lend" ? "Enter the name of the person you lent to." : "Enter the name of the person you borrowed from.";
   if (!(Number(amount) > 0)) errors.amount = "Enter an amount greater than zero.";
   const err = (key: string) => (submitted ? errors[key] : undefined);
-  const friendSuggestions = [...new Set([
-    ...finance.loans.map((loan) => normalizeFriendName(loan.friend)),
-    ...(finance.friendPaidExpenses ?? []).map((debt) => normalizeFriendName(debt.friend)),
-    ...(finance.borrowings ?? []).map((borrowing) => normalizeFriendName(borrowing.lender)),
-  ].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const friendSuggestions = friendsByUse(finance);
 
   return (
     <Modal title="New entry" onClose={onClose}>
