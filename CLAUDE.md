@@ -117,6 +117,7 @@ Rules:
 - Reversing a settlement: use its `allocations` to subtract `repaid` from each target and remove the matching `repayments` entries (match on timestamp and amount). If the settlement record is missing, parse the `Settlement paid to / received from …` note and reverse greedily by friend.
 - **Undo** (`undoDelete`, `undoEdit`) first calls `assertUnchanged`: the current `finance` + `trips` must JSON-equal the token's `after`, otherwise "can no longer be undone". Then it re-creates rows under their **original ids** (`restoreExpense`) and restores the finance and trips snapshots. If row restore fails, it deletes what it re-created.
 - Selecting several transactions and deleting them in bulk goes through the same path.
+- Screens delete through the shared hook `components/useDeleteTransactions.tsx` (confirm, settled-payments dialog, refund alternative, Undo). Used by Transactions and Trips; use it for any new delete button.
 
 ## 8. Trips (`services/trips.ts`, `pages/Trips.tsx`)
 
@@ -173,8 +174,8 @@ Rules:
 ## 13. UI map
 
 - `src/App.tsx`: router and layout (bottom tab bar on mobile; sidebar on wide screens), modals for expense, budget, categories, EMI and savings. Routes: `/login`, `/` (Dashboard), `/history` (Transactions), `/owing` (Balances), `/trips`, EMI page. Triggers `materializeDueEmis` on load.
-- Dashboard "Spend by category" rows expand to list that category's (or Trips') transactions with your share.
-- `components/dashboard/Dashboard.tsx`: the summary cards, the "bridge" explaining cash outflow vs personal spend (receivables, payables, refunds, unrecorded repayments), daily limit, trend chart, category pie and bars, savings card. It can render a past month (`month` prop). `pages/Expenses.tsx` embeds last month's overview.
+- Dashboard "Spend by category" rows expand to list that category's (or Trips') transactions with your share. It lives in `dashboard/CategorySpend.tsx` (top 6, then "Show all"; "+ Add" is inside the open row). The Trips page's "by category" rows open the same way. `dashboard/BudgetProgress.tsx` is the "Budget vs actual" list of limited categories.
+- `components/dashboard/Dashboard.tsx`: the summary cards, the "bridge" explaining cash outflow vs personal spend (receivables, payables, refunds, unrecorded repayments), daily limit, trend chart, category donut, limit progress list, savings card. It can render a past month (`month` prop). `pages/Expenses.tsx` embeds last month's overview.
 - `pages/Expenses.tsx`: search, date filter, day groups ("Personal spend" per day = Σ categorySpend), selection mode and bulk delete, per-row refund / edit / delete.
 - Shared pieces: `Modal`, `Confirm` (`useConfirm`), `AmountInput` (calculator input with on-screen + − × ÷ = keys, because phone number pads have none), `InfoTip`, `CountUp`.
 - **Fast entry** (`lib/quickEntry.ts`, pure and tested): `splitAmountAndNote` ("67 petrol" typed in the amount field becomes amount 67 + note "petrol"), `frequentEntries` (Quick picks chips: notes used 2+ times, latest category and amount; skips settlements, EMI postings and split or friend-paid rows), `lastAmountByNote` (a remembered note fills an empty amount), `categoriesByUse`.

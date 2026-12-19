@@ -398,7 +398,10 @@ export async function replaceExpenseFinanceData(
     const previousLoans = finance.loans.filter((loan) => loan.expenseId === expenseId);
     const previousBorrowing = (finance.borrowings ?? []).find((item) => item.expenseId === expenseId);
     return {
-      ...finance,
+      salary: finance.salary,
+      salaryCredits: finance.salaryCredits ?? [],
+      settlements: finance.settlements ?? [],
+      refunds: finance.refunds ?? [],
       friendPaidExpenses: [
         ...(finance.friendPaidExpenses ?? []).filter((item) => item.expenseId !== expenseId),
         ...(friendPaid ? [{

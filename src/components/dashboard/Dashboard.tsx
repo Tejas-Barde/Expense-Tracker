@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import { toast } from "sonner";
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Legend, LineChart, Line, CartesianGrid } from "recharts";
+import { Tooltip, ResponsiveContainer, XAxis, YAxis, Legend, AreaChart, Area, CartesianGrid } from "recharts";
+import CategorySpend from "./CategorySpend";
+import BudgetProgress from "./BudgetProgress";
 import { useData } from "../../lib/hooks";
 import { money, monthKey, suggestedDailyLimit, pace, barColor } from "../../lib/utils";
 import { accountCashFlow, categorySpend, friendBalances } from "../../lib/services/finance";
@@ -36,7 +38,6 @@ export default function Dashboard({ month }: { month?: Date }) {
   const now = useMemo(() => month ?? periodDate(new Date(), credits), [month, dayKey, credits]);
   const mk = monthKey(now), warned = useRef(false);
   const isPastMonth = !!month && mk !== periodKey(new Date(), credits);
-  const [openRow, setOpenRow] = useState<string | null>(null);
   const [showSalary, setShowSalary] = useState(false);
   const credit = credits?.find((item) => item.month === mk);
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -207,65 +208,25 @@ export default function Dashboard({ month }: { month?: Date }) {
         <p className="mt-2 text-xs text-mute"><Link to="/owing" className="font-semibold text-accent hover:underline">View balances by person</Link></p>
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Spend by category">
-          {shares.length === 0 ? <p className="py-8 text-center text-sm text-mute">Your spending by category will appear here.</p> : (
-            <div className="grid min-w-0 items-start gap-4 md:grid-cols-2">
-              <div className="hidden min-w-0 md:block">
-                <ResponsiveContainer width="100%" height={220}><PieChart>
-                  <Pie data={shares} dataKey="spent" nameKey="name" innerRadius={58} outerRadius={86} paddingAngle={2} stroke="none">
-                    {shares.map((r) => <Cell key={r.$id} fill={r.color} />)}</Pie>
-                  <Tooltip {...tooltip} formatter={(v: number) => [money(v), "Spent"]} />
-                </PieChart></ResponsiveContainer>
-              </div>
-              <div className={`min-w-0 space-y-3 md:overflow-y-auto md:overscroll-contain md:pr-2 ${openRow ? "md:max-h-[420px]" : "md:max-h-[220px]"}`}>
-                {shares.map((r) => {
-                  const share = (r.spent / (d.personal || 1)) * 100;
-                  return (
-                    <div key={r.$id} className="min-w-0">
-                      <div className="flex min-w-0 items-center justify-between gap-3 text-sm">
-                        <span className="flex min-w-0 items-center gap-1"><button type="button" className="flex min-h-8 min-w-0 items-center gap-2 text-left" aria-expanded={openRow === r.$id} onClick={() => setOpenRow(openRow === r.$id ? null : r.$id)}><span className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate">{r.name}</span><span aria-hidden="true" className={`shrink-0 text-mute transition-transform ${openRow === r.$id ? "rotate-180" : ""}`}>▾</span></button>{!isPastMonth && outlet?.openExpense && r.$id !== "__trip__" && <button type="button" className="grid size-8 shrink-0 place-items-center rounded-full text-accent hover:bg-accent/10" aria-label={`Add to ${r.name}`} onClick={() => outlet.openExpense?.({ categoryId: r.$id })}>+</button>}</span>
-                        <span className="shrink-0 text-right num"><span className="font-medium">{money(r.spent)}</span><span className="ml-2 text-xs text-mute">{share.toFixed(0)}%</span></span>
-                      </div>
-                      <div role="progressbar" aria-label={`${r.name} share of spend`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)} className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
-                        <div className="h-full rounded-full transition-[width] duration-700" style={{ width: `${Math.min(share, 100)}%`, background: r.color }} />
-                      </div>
-                      {openRow === r.$id && (
-                        <ul className="expand-in mt-2 divide-y divide-white/10 rounded-xl border border-line bg-black/20">
-                          {(d.items[r.$id] ?? []).map(({ expense, share: mine }) => (
-                            <li key={expense.$id} className="flex items-baseline justify-between gap-3 px-3 py-2 text-xs">
-                              <span className="min-w-0"><span className="block truncate text-text">{expense.note.trim() || "No note"}</span>
-                                <span className="block text-mute">{new Date(expense.timestamp).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}{r.$id === "__trip__" ? ` · ${categories.find((c) => c.$id === expense.categoryId)?.name ?? "Uncategorised"}` : ""}{expense.amount - mine > 0.004 ? ` · your share of ${money(expense.amount)}` : ""}</span></span>
-                              <span className="shrink-0 font-medium num">{money(mine)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <Card title="Spend by category" tip="Tap a category to see its transactions.">
+          <CategorySpend key={mk} rows={shares} total={d.personal} items={d.items} tooltip={tooltip}
+            categoryName={(id) => categories.find((c) => c.$id === id)?.name ?? "Uncategorised"}
+            onAdd={!isPastMonth && outlet?.openExpense ? (categoryId) => outlet.openExpense?.({ categoryId }) : undefined} />
         </Card>
-        <Card title="Budget vs actual">
-          <ResponsiveContainer width="100%" height={260}><BarChart data={d.rows.filter((r) => r.spent > 0 || r.budget > 0)}>
-            <XAxis dataKey="name" tick={{ fill: AXIS, fontSize: 11 }} tickFormatter={(name: string) => name.length > 9 ? `${name.slice(0, 8)}…` : name} interval="preserveStartEnd" stroke={GRID} />
-            <YAxis width={48} tick={{ fill: AXIS, fontSize: 10 }} stroke={GRID} />
-            <Tooltip {...tooltip} cursor={{ fill: "rgba(255,255,255,.04)" }} formatter={(v: number) => money(v)} /><Legend />
-            <Bar dataKey="budget" fill="rgba(255,255,255,.2)" name="Budget" radius={[6, 6, 0, 0]} /><Bar dataKey="spent" fill={GREEN} name="Spent" radius={[6, 6, 0, 0]} /></BarChart></ResponsiveContainer></Card>
-        <div className="lg:col-span-2"><Card title="Cumulative spend">
-          <ResponsiveContainer width="100%" height={240}><LineChart data={d.trend}>
-            <CartesianGrid stroke={GRID} /><XAxis dataKey="day" tick={{ fill: AXIS, fontSize: 11 }} stroke={GRID} /><YAxis tick={{ fill: AXIS, fontSize: 11 }} stroke={GRID} />
-            <Tooltip {...tooltip} formatter={(v: number) => money(v)} labelFormatter={(l) => `Day ${l}`} /><Legend />
-            <Line dataKey="personal" name="Personal spend" stroke={GREEN} strokeWidth={2.5} dot={false} />
-            <Line dataKey="outflow" name="Cash outflow" stroke={AXIS} strokeWidth={2} strokeDasharray="5 4" dot={false} /></LineChart></ResponsiveContainer></Card></div>
+        <Card title="Budget vs actual" tip="Each category that has a limit, with the fullest first.">
+          <BudgetProgress rows={d.rows} totalSpent={d.personal} />
+        </Card>
+        <Card title="Cumulative spend" className="lg:col-span-2">
+          <ResponsiveContainer width="100%" height={240}><AreaChart data={d.trend} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+            <defs><linearGradient id={`spend-${mk}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={GREEN} stopOpacity={0.35} /><stop offset="100%" stopColor={GREEN} stopOpacity={0} /></linearGradient></defs>
+            <CartesianGrid stroke={GRID} vertical={false} /><XAxis dataKey="day" tick={{ fill: AXIS, fontSize: 11 }} tickLine={false} stroke={GRID} />
+            <YAxis width={44} tick={{ fill: AXIS, fontSize: 11 }} tickLine={false} axisLine={false} tickFormatter={(v: number) => Math.abs(v) >= 1000 ? `${+(v / 1000).toFixed(1)}k` : String(v)} />
+            <Tooltip {...tooltip} formatter={(v: number) => money(v)} labelFormatter={(l) => `Day ${l}`} /><Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />
+            <Area dataKey="personal" name="Personal spend" type="monotone" stroke={GREEN} strokeWidth={2.5} fill={`url(#spend-${mk})`} dot={d.trend.length < 2} />
+            <Area dataKey="outflow" name="Cash outflow" type="monotone" stroke={AXIS} strokeWidth={2} strokeDasharray="5 4" fill="none" dot={d.trend.length < 2} /></AreaChart></ResponsiveContainer>
+        </Card>
       </div>
-      <Card title="Category budgets"><div className="space-y-3">
-        {d.rows.filter((r) => r.budget > 0).map((r) => { const x = (r.spent / r.budget) * 100; return (
-          <div key={r.$id}><div className="flex justify-between text-sm"><span>{r.name}</span><span className="text-mute num">{money(r.spent)} / {money(r.budget)}</span></div>
-            <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10"><div className={`h-2 rounded-full transition-[width] duration-700 ${barColor(x)}`} style={{ width: `${Math.min(x, 100)}%` }} /></div></div>); })}
-        {!d.rows.some((r) => r.budget > 0) && <p className="text-sm text-mute">Set category limits under Budget & salary to track them here.</p>}</div></Card>
       {showSalary && <SalaryModal onClose={() => setShowSalary(false)} />}
     </div>
   );
