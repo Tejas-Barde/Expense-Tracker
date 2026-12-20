@@ -1,83 +1,128 @@
-import { ID, account } from "../appwrite/client";
-import type { FinanceData, FriendPaidExpense, Loan, Refund } from "../../types";
+import { ID, account, tablesDB, DB, TABLE, Query, ownerPerms } from "../appwrite/client";
+import type { FinanceData, FriendPaidExpense, Loan, Refund, Borrowing, Settlement } from "../../types";
+import type { Models } from "appwrite";
 import { money } from "../utils";
-import { mutateJSON } from "./prefs";
+import { mutateJSON, getJSON } from "./prefs";
 
 const PREF_KEY = "finance";
-const emptyFinance: FinanceData = { salary: 0, loans: [], friendPaidExpenses: [] };
+const emptyFinance: FinanceData = {
+  salary: 0,
+  salaryCredits: [],
+  loans: [],
+  friendPaidExpenses: [],
+  settlements: [],
+  borrowings: [],
+  refunds: [],
+};
 
-export async function getFinance(): Promise<FinanceData> {
-  const prefs = (await account.getPrefs()) as Record<string, string>;
-  if (!prefs[PREF_KEY]) return emptyFinance;
-  const data = JSON.parse(prefs[PREF_KEY]) as Partial<FinanceData>;
-  return {
-    salary: typeof data.salary === "number" && data.salary >= 0 ? data.salary : 0,
-    loans: Array.isArray(data.loans) ? data.loans : [],
-    friendPaidExpenses: Array.isArray(data.friendPaidExpenses) ? data.friendPaidExpenses.map((item) => {
-      if (typeof item.personalShare === "number") {
-        // Older saves stored the owed amount as (total - my share); what I owe the payer is my share.
-        const legacyInverted = typeof item.originalAmount === "number"
-          && item.personalShare !== item.amount
-          && Math.abs(item.originalAmount - item.personalShare - item.amount) < 0.005;
-        const owed = legacyInverted ? item.personalShare : item.amount;
-        const repaid = typeof item.repaid === "number" ? item.repaid : 0;
-        return {
-          ...item,
-          amount: owed,
-          repaid: Math.min(repaid, owed),
-          repayments: Array.isArray(item.repayments) ? item.repayments : [],
-        };
-      }
-      // Oldest records: just { amount, friend, expenseId, timestamp }, where `amount` is what the user owes the payer
-      // (the user's own share). It must stay as the amount owed; only the missing fields are filled in.
-      const gross = typeof item.originalAmount === "number" ? item.originalAmount : item.amount;
-      return {
-        ...item,
-        originalAmount: gross,
-        personalShare: item.amount,
-        amount: item.amount,
-        repaid: typeof item.repaid === "number" ? item.repaid : 0,
-        repayments: Array.isArray(item.repayments) ? item.repayments : [],
-      };
-    }) : [],
-    settlements: Array.isArray(data.settlements) ? data.settlements : [],
-    salaryCredits: Array.isArray(data.salaryCredits) ? data.salaryCredits : [],
-    refunds: Array.isArray(data.refunds) ? data.refunds.filter((item) => item && typeof item.expenseId === "string" && Number.isFinite(item.amount)) : [],
-    borrowings: Array.isArray(data.borrowings) ? data.borrowings.map((item) => ({
-      ...item,
-      repaid: typeof item.repaid === "number" ? item.repaid : 0,
-      repayments: Array.isArray(item.repayments) ? item.repayments : [],
-    })) : [],
-  };
+// Fetch all records from a table (handles pagination)
+// Row-level security ensures users only see their own data
+async function fetchAllRows<T>(tableId: string): Promise<T[]> {
+  const all: T[] = [];
+  let offset = 0;
+  const limit = 500;
+
+  while (true) {
+    const result = await tablesDB.listRows<Models.Row & T>({
+      databaseId: DB,
+      tableId,
+      queries: [Query.limit(limit), Query.offset(offset)]
+    });
+
+    all.push(...result.rows.map(row => ({
+      ...row,
+      id: row.$id,
+    } as T)));
+
+    if (result.rows.length < limit) break;
+    offset += limit;
+  }
+
+  return all;
 }
 
-async function saveFinance(finance: FinanceData) {
-  await mutateJSON<FinanceData>(PREF_KEY, () => finance, emptyFinance);
+export async function getFinance(): Promise<FinanceData> {
+  try {
+    // Get salary, salaryCredits, and refunds from prefs (small data)
+    const prefs = await getJSON<Partial<FinanceData>>(PREF_KEY, {});
+
+    // Fetch loans, friendPaidExpenses, borrowings, settlements from tables (large data)
+    const [loans, friendPaidExpenses, borrowings, settlements] = await Promise.all([
+      fetchAllRows<Loan>(TABLE.loans),
+      fetchAllRows<FriendPaidExpense>(TABLE.friendPaid),
+      fetchAllRows<Borrowing>(TABLE.borrowings),
+      fetchAllRows<Settlement>(TABLE.settlements),
+    ]);
+
+    return {
+      salary: typeof prefs.salary === "number" && prefs.salary >= 0 ? prefs.salary : 0,
+      salaryCredits: Array.isArray(prefs.salaryCredits) ? prefs.salaryCredits : [],
+      refunds: Array.isArray(prefs.refunds) ? prefs.refunds.filter((item) => item && typeof item.expenseId === "string" && Number.isFinite(item.amount)) : [],
+      loans,
+      friendPaidExpenses,
+      borrowings,
+      settlements,
+    };
+  } catch (error) {
+    console.error('Error fetching finance data:', error);
+    return emptyFinance;
+  }
+}
+
+// Save only prefs data (salary, salaryCredits, refunds)
+async function savePrefsData(data: { salary?: number; salaryCredits?: any[]; refunds?: Refund[] }) {
+  await mutateJSON<Partial<FinanceData>>(PREF_KEY, (current) => ({
+    ...current,
+    ...(data.salary !== undefined && { salary: data.salary }),
+    ...(data.salaryCredits && { salaryCredits: data.salaryCredits }),
+    ...(data.refunds && { refunds: data.refunds }),
+  }), {});
 }
 
 export async function saveSalary(salary: number) {
   if (!Number.isFinite(salary) || salary < 0) throw new Error("Salary must be zero or greater.");
-  const finance = await getFinance();
-  await saveFinance({ ...finance, salary });
+  await savePrefsData({ salary });
 }
 
 export async function restoreFinanceData(finance: FinanceData) {
-  await saveFinance({
-    ...finance,
-    loans: Array.isArray(finance.loans) ? finance.loans : [],
-    friendPaidExpenses: Array.isArray(finance.friendPaidExpenses) ? finance.friendPaidExpenses : [],
-    borrowings: Array.isArray(finance.borrowings) ? finance.borrowings : [],
-    settlements: Array.isArray(finance.settlements) ? finance.settlements : [],
-    refunds: Array.isArray(finance.refunds) ? finance.refunds : [],
+  // This is called during undo operations - need to restore both prefs and tables
+  const user = await account.get();
+  const userId = user.$id;
+
+  // Restore prefs data
+  await savePrefsData({
+    salary: finance.salary,
+    salaryCredits: finance.salaryCredits,
+    refunds: finance.refunds,
   });
+
+  // Note: Table data (loans, friendPaidExpenses, etc.) is restored by the undo mechanism
+  // which re-creates the actual database rows with their original IDs
 }
 
 export async function addLoan(loan: Omit<Loan, "id" | "repaid">) {
   if (!Number.isFinite(loan.amount) || loan.amount <= 0) throw new Error("Enter an amount greater than zero.");
   if (!normalizeFriendName(loan.friend)) throw new Error("Enter a friend name.");
-  const finance = await getFinance();
-  const newLoan: Loan = { ...loan, friend: normalizeFriendName(loan.friend), id: ID.unique(), repaid: 0 };
-  await saveFinance({ ...finance, loans: [newLoan, ...finance.loans] });
+
+  const user = await account.get();
+  const userId = user.$id;
+  const loanId = ID.unique();
+
+  await tablesDB.createRow({
+    databaseId: DB,
+    tableId: TABLE.loans,
+    rowId: loanId,
+    data: {
+      friend: normalizeFriendName(loan.friend),
+      amount: loan.amount,
+      repaid: 0,
+      note: loan.note || '',
+      timestamp: loan.timestamp,
+      expenseId: loan.expenseId || null,
+      opening: loan.opening || false,
+    },
+    permissions: ownerPerms(userId),
+  });
 }
 
 export async function deleteLoan(id: string) {
@@ -85,21 +130,37 @@ export async function deleteLoan(id: string) {
   const loan = finance.loans.find((item) => item.id === id);
   if (loan?.expenseId) throw new Error("This loan belongs to a transaction. Edit or delete that transaction instead.");
   if (loan && loan.repaid > 0) throw new Error("This loan has repayment activity and cannot be deleted. Delete the settlement transaction instead.");
-  await saveFinance({ ...finance, loans: finance.loans.filter((item) => item.id !== id) });
+
+  await tablesDB.deleteRow({
+    databaseId: DB,
+    tableId: TABLE.loans,
+    rowId: id,
+  });
 }
 
 export async function addBorrowing(borrowing: { lender: string; amount: number; note: string; timestamp: string; opening?: boolean }) {
   if (!Number.isFinite(borrowing.amount) || borrowing.amount <= 0) throw new Error("Enter an amount greater than zero.");
   if (!normalizeFriendName(borrowing.lender)) throw new Error("Enter a lender name.");
-  const finance = await getFinance();
-  const newBorrowing = {
-    ...borrowing,
-    lender: normalizeFriendName(borrowing.lender),
-    id: ID.unique(),
-    repaid: 0,
-    repayments: [],
-  };
-  await saveFinance({ ...finance, borrowings: [newBorrowing, ...(finance.borrowings ?? [])] });
+
+  const user = await account.get();
+  const userId = user.$id;
+  const borrowingId = ID.unique();
+
+  await tablesDB.createRow({
+    databaseId: DB,
+    tableId: TABLE.borrowings,
+    rowId: borrowingId,
+    data: {
+      lender: normalizeFriendName(borrowing.lender),
+      amount: borrowing.amount,
+      repaid: 0,
+      note: borrowing.note || '',
+      timestamp: borrowing.timestamp,
+      expenseId: null,
+      opening: borrowing.opening || false,
+    },
+    permissions: ownerPerms(userId),
+  });
 }
 
 export async function deleteBorrowing(id: string) {
@@ -107,7 +168,12 @@ export async function deleteBorrowing(id: string) {
   const borrowing = (finance.borrowings ?? []).find((item) => item.id === id);
   if (borrowing?.expenseId) throw new Error("This borrowing belongs to a transaction. Edit or delete that transaction instead.");
   if (borrowing && borrowing.repaid > 0) throw new Error("This borrowing has repayment activity and cannot be deleted. Delete the settlement transaction instead.");
-  await saveFinance({ ...finance, borrowings: (finance.borrowings ?? []).filter((item) => item.id !== id) });
+
+  await tablesDB.deleteRow({
+    databaseId: DB,
+    tableId: TABLE.borrowings,
+    rowId: id,
+  });
 }
 
 export async function updateLoanRepaid(id: string, repaid: number) {
@@ -115,25 +181,36 @@ export async function updateLoanRepaid(id: string, repaid: number) {
   const loan = finance.loans.find((item) => item.id === id);
   if (!loan) throw new Error("Lending entry could not be found.");
   if (repaid < 0 || repaid > loan.amount) throw new Error("Repayment must be between zero and the amount lent.");
-  const previous = loan.repaid;
-  const received = Math.max(0, repaid - previous);
-  const repayments = [
-    ...(loan.repayments ?? []),
-    ...(received > 0 ? [{ amount: received, timestamp: new Date().toISOString() }] : []),
-  ];
-  await saveFinance({
-    ...finance,
-    loans: finance.loans.map((item) => item.id === id ? { ...item, repaid, repayments } : item),
+
+  await tablesDB.updateRow({
+    databaseId: DB,
+    tableId: TABLE.loans,
+    rowId: id,
+    data: { repaid },
   });
 }
 
 export async function addFriendPaidExpense(expense: FriendPaidExpense) {
   if (!Number.isFinite(expense.amount) || expense.amount <= 0) throw new Error("The amount owed to the payer must be greater than zero.");
   if (!normalizeFriendName(expense.friend)) throw new Error("Enter a friend name.");
-  const finance = await getFinance();
-  await saveFinance({
-    ...finance,
-    friendPaidExpenses: [...(finance.friendPaidExpenses ?? []), { ...expense, friend: normalizeFriendName(expense.friend), repaid: 0, repayments: [] }],
+
+  const user = await account.get();
+  const userId = user.$id;
+
+  await tablesDB.createRow({
+    databaseId: DB,
+    tableId: TABLE.friendPaid,
+    rowId: ID.unique(),
+    data: {
+      expenseId: expense.expenseId,
+      friend: normalizeFriendName(expense.friend),
+      amount: expense.amount,
+      originalAmount: expense.originalAmount || null,
+      personalShare: expense.personalShare || null,
+      timestamp: expense.timestamp,
+      repaid: 0,
+    },
+    permissions: ownerPerms(userId),
   });
 }
 
@@ -142,18 +219,21 @@ export async function updateFriendPaidRepaid(expenseId: string, repaid: number) 
   const debt = finance.friendPaidExpenses?.find((item) => item.expenseId === expenseId);
   if (!debt) throw new Error("Debt could not be found.");
   if (repaid < 0 || repaid > debt.amount) throw new Error("Payment must be between zero and the amount owed.");
-  const previous = debt.repaid ?? 0;
-  const paid = Math.max(0, repaid - previous);
-  await saveFinance({
-    ...finance,
-    friendPaidExpenses: (finance.friendPaidExpenses ?? []).map((item) => item.expenseId === expenseId ? {
-      ...item,
-      repaid,
-      repayments: [
-        ...(item.repayments ?? []),
-        ...(paid > 0 ? [{ amount: paid, timestamp: new Date().toISOString() }] : []),
-      ],
-    } : item),
+
+  // Find the row ID by expenseId
+  const result = await tablesDB.listRows({
+    databaseId: DB,
+    tableId: TABLE.friendPaid,
+    queries: [Query.equal("expenseId", expenseId), Query.limit(1)]
+  });
+
+  if (result.rows.length === 0) throw new Error("Debt could not be found.");
+
+  await tablesDB.updateRow({
+    databaseId: DB,
+    tableId: TABLE.friendPaid,
+    rowId: result.rows[0].$id,
+    data: { repaid },
   });
 }
 
@@ -166,96 +246,99 @@ export async function recordFriendSettlement(
   paidAt?: string,
 ) {
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");
+
+  const user = await account.get();
+  const userId = user.$id;
   const key = friendNameKey(friendName);
   const timestamp = paidAt ?? new Date().toISOString();
-  await mutateJSON<FinanceData>(PREF_KEY, (finance) => {
-    const totalDue = direction === "to_friend"
-      ? (finance.friendPaidExpenses ?? []).reduce((sum, debt) =>
-        friendNameKey(debt.friend) === key ? sum + Math.max(debt.amount - (debt.repaid ?? 0), 0) : sum, 0)
-        + (finance.borrowings ?? []).reduce((sum, borrowing) =>
-          friendNameKey(borrowing.lender) === key ? sum + Math.max(borrowing.amount - borrowing.repaid, 0) : sum, 0)
-      : finance.loans.reduce((sum, loan) =>
-        friendNameKey(loan.friend) === key ? sum + Math.max(loan.amount - loan.repaid, 0) : sum, 0);
-    if (amount > totalDue + 0.01) {
-      throw new Error(`Settlement cannot exceed the amount due (${amount.toFixed(2)} requested; ${totalDue.toFixed(2)} due).`);
-    }
-    let remaining = amount;
-    const allocations: { targetId: string; amount: number }[] = [];
-    if (direction === "to_friend") {
-      const updatedDebts = (finance.friendPaidExpenses ?? []).map((debt) => {
-        if (!remaining || friendNameKey(debt.friend) !== key) return debt;
-        const due = Math.max(debt.amount - (debt.repaid ?? 0), 0);
-        const applied = Math.min(due, remaining);
-        if (applied <= 0) return debt;
-        remaining -= applied;
-        const repaid = (debt.repaid ?? 0) + applied;
-        allocations.push({ targetId: debt.expenseId, amount: applied });
-        return {
-          ...debt,
-          repaid,
-          repayments: [...(debt.repayments ?? []), { amount: applied, timestamp }],
-        };
+  const finance = await getFinance();
+
+  // Calculate total due
+  const totalDue = direction === "to_friend"
+    ? (finance.friendPaidExpenses ?? []).reduce((sum, debt) =>
+      friendNameKey(debt.friend) === key ? sum + Math.max(debt.amount - (debt.repaid ?? 0), 0) : sum, 0)
+      + (finance.borrowings ?? []).reduce((sum, borrowing) =>
+        friendNameKey(borrowing.lender) === key ? sum + Math.max(borrowing.amount - borrowing.repaid, 0) : sum, 0)
+    : finance.loans.reduce((sum, loan) =>
+      friendNameKey(loan.friend) === key ? sum + Math.max(loan.amount - loan.repaid, 0) : sum, 0);
+
+  if (amount > totalDue + 0.01) {
+    throw new Error(`Settlement cannot exceed the amount due (${amount.toFixed(2)} requested; ${totalDue.toFixed(2)} due).`);
+  }
+
+  let remaining = amount;
+
+  // Apply settlement to debts/loans and update database
+  if (direction === "to_friend") {
+    // Pay down friend-paid debts
+    for (const debt of finance.friendPaidExpenses ?? []) {
+      if (!remaining || friendNameKey(debt.friend) !== key) continue;
+      const due = Math.max(debt.amount - (debt.repaid ?? 0), 0);
+      const applied = Math.min(due, remaining);
+      if (applied <= 0) continue;
+
+      remaining -= applied;
+      const newRepaid = (debt.repaid ?? 0) + applied;
+
+      await tablesDB.updateRow({
+        databaseId: DB,
+        tableId: TABLE.friendPaid,
+        rowId: debt.id,
+        data: { repaid: newRepaid },
       });
-      const updatedBorrowings = (finance.borrowings ?? []).map((borrowing) => {
-        if (!remaining || friendNameKey(borrowing.lender) !== key) return borrowing;
-        const due = Math.max(borrowing.amount - borrowing.repaid, 0);
-        const applied = Math.min(due, remaining);
-        if (applied <= 0) return borrowing;
-        remaining -= applied;
-        const repaid = borrowing.repaid + applied;
-        allocations.push({ targetId: borrowing.id, amount: applied });
-        return {
-          ...borrowing,
-          repaid,
-          repayments: [...(borrowing.repayments ?? []), { amount: applied, timestamp }],
-        };
-      });
-      return {
-        ...finance,
-        friendPaidExpenses: updatedDebts,
-        borrowings: updatedBorrowings,
-        settlements: [
-          ...(finance.settlements ?? []).filter((item) => item.expenseId !== expenseId),
-          {
-            expenseId,
-            friend: normalizeFriendName(friendName),
-            direction,
-            amount,
-            timestamp,
-            allocations,
-          },
-        ],
-      };
     }
-    return {
-      ...finance,
-      loans: finance.loans.map((loan) => {
-        if (!remaining || friendNameKey(loan.friend) !== key) return loan;
-        const due = Math.max(loan.amount - loan.repaid, 0);
-        const applied = Math.min(due, remaining);
-        if (applied <= 0) return loan;
-        remaining -= applied;
-        const repaid = loan.repaid + applied;
-        allocations.push({ targetId: loan.id, amount: applied });
-        return {
-          ...loan,
-          repaid,
-          repayments: [...(loan.repayments ?? []), { amount: applied, timestamp }],
-        };
-      }),
-      settlements: [
-        ...(finance.settlements ?? []).filter((item) => item.expenseId !== expenseId),
-        {
-          expenseId,
-          friend: normalizeFriendName(friendName),
-          direction,
-          amount,
-          timestamp,
-          allocations,
-        },
-      ],
-    };
-  }, emptyFinance);
+
+    // Pay down borrowings
+    for (const borrowing of finance.borrowings ?? []) {
+      if (!remaining || friendNameKey(borrowing.lender) !== key) continue;
+      const due = Math.max(borrowing.amount - borrowing.repaid, 0);
+      const applied = Math.min(due, remaining);
+      if (applied <= 0) continue;
+
+      remaining -= applied;
+      const newRepaid = borrowing.repaid + applied;
+
+      await tablesDB.updateRow({
+        databaseId: DB,
+        tableId: TABLE.borrowings,
+        rowId: borrowing.id,
+        data: { repaid: newRepaid },
+      });
+    }
+  } else {
+    // Collect from loans
+    for (const loan of finance.loans) {
+      if (!remaining || friendNameKey(loan.friend) !== key) continue;
+      const due = Math.max(loan.amount - loan.repaid, 0);
+      const applied = Math.min(due, remaining);
+      if (applied <= 0) continue;
+
+      remaining -= applied;
+      const newRepaid = loan.repaid + applied;
+
+      await tablesDB.updateRow({
+        databaseId: DB,
+        tableId: TABLE.loans,
+        rowId: loan.id,
+        data: { repaid: newRepaid },
+      });
+    }
+  }
+
+  // Create settlement record
+  await tablesDB.createRow({
+    databaseId: DB,
+    tableId: TABLE.settlements,
+    rowId: ID.unique(),
+    data: {
+      expenseId: expenseId || null,
+      friend: normalizeFriendName(friendName),
+      direction,
+      amount,
+      timestamp,
+    },
+    permissions: ownerPerms(userId),
+  });
 }
 
 export async function removeExpenseFinanceData(
@@ -263,182 +346,163 @@ export async function removeExpenseFinanceData(
   removedExpenses: { id: string; amount: number; note: string }[] = [],
 ) {
   const removed = new Set(expenseIds);
-  await mutateJSON<FinanceData>(PREF_KEY, (finance) => {
-    let friendPaidExpenses = (finance.friendPaidExpenses ?? []).filter((item) => !removed.has(item.expenseId));
-    let loans = finance.loans.filter((loan) => !loan.expenseId || !removed.has(loan.expenseId));
-    let borrowings = (finance.borrowings ?? []).filter((borrowing) => !borrowing.expenseId || !removed.has(borrowing.expenseId));
-    const settlements = [...(finance.settlements ?? [])];
-    const removedSettlements = settlements.filter((item) => item.expenseId && removed.has(item.expenseId));
+  const finance = await getFinance();
 
-    for (const item of removedExpenses) {
-      if (!removed.has(item.id)) continue;
-      if (removedSettlements.some((settlement) => settlement.expenseId === item.id)) continue;
+  // Delete friend-paid expenses linked to these expense IDs
+  const linkedDebts = (finance.friendPaidExpenses ?? []).filter((item) => removed.has(item.expenseId));
+  for (const debt of linkedDebts) {
+    await tablesDB.deleteRow({ databaseId: DB, tableId: TABLE.friendPaid, rowId: debt.id });
+  }
 
-      const paidToMatch = /^Settlement paid to (.+)$/i.exec(item.note);
-      const receivedFromMatch = /^Settlement received from (.+)$/i.exec(item.note);
-      if (paidToMatch) {
-        removedSettlements.push({
-          expenseId: item.id,
-          friend: normalizeFriendName(paidToMatch[1]),
-          direction: "to_friend",
-          amount: item.amount,
-          timestamp: "",
-          allocations: [],
-        });
-      } else if (receivedFromMatch) {
-        removedSettlements.push({
-          expenseId: item.id,
-          friend: normalizeFriendName(receivedFromMatch[1]),
-          direction: "from_friend",
-          amount: item.amount,
-          timestamp: "",
-          allocations: [],
-        });
-      }
-    }
+  // Delete loans linked to these expense IDs
+  const linkedLoans = finance.loans.filter((loan) => loan.expenseId && removed.has(loan.expenseId));
+  for (const loan of linkedLoans) {
+    await tablesDB.deleteRow({ databaseId: DB, tableId: TABLE.loans, rowId: loan.id });
+  }
 
-    for (const settlement of removedSettlements) {
-      let allocations = settlement.allocations ?? [];
-      const key = friendNameKey(settlement.friend);
+  // Delete borrowings linked to these expense IDs
+  const linkedBorrowings = (finance.borrowings ?? []).filter((borrowing) => borrowing.expenseId && removed.has(borrowing.expenseId));
+  for (const borrowing of linkedBorrowings) {
+    await tablesDB.deleteRow({ databaseId: DB, tableId: TABLE.borrowings, rowId: borrowing.id });
+  }
 
-      if (!allocations.length && settlement.amount > 0) {
-        let remaining = settlement.amount;
-        if (settlement.direction === "to_friend") {
-          for (const debt of friendPaidExpenses) {
-            if (!remaining || friendNameKey(debt.friend) !== key) continue;
-            const reversed = Math.min(debt.repaid ?? 0, remaining);
-            if (reversed > 0) {
-              allocations.push({ targetId: debt.expenseId, amount: reversed });
-              remaining -= reversed;
-            }
-          }
-          for (const borrowing of borrowings) {
-            if (!remaining || friendNameKey(borrowing.lender) !== key) continue;
-            const reversed = Math.min(borrowing.repaid, remaining);
-            if (reversed > 0) {
-              allocations.push({ targetId: borrowing.id, amount: reversed });
-              remaining -= reversed;
-            }
-          }
-        } else {
-          for (const loan of loans) {
-            if (!remaining || friendNameKey(loan.friend) !== key) continue;
-            const reversed = Math.min(loan.repaid, remaining);
-            if (reversed > 0) {
-              allocations.push({ targetId: loan.id, amount: reversed });
-              remaining -= reversed;
-            }
-          }
+  // Delete settlements linked to these expense IDs
+  const linkedSettlements = (finance.settlements ?? []).filter((item) => item.expenseId && removed.has(item.expenseId));
+  for (const settlement of linkedSettlements) {
+    await tablesDB.deleteRow({ databaseId: DB, tableId: TABLE.settlements, rowId: settlement.id });
+
+    // Reverse settlement: subtract repaid amounts
+    if (settlement.direction === "to_friend") {
+      for (const debt of finance.friendPaidExpenses ?? []) {
+        if (friendNameKey(debt.friend) === friendNameKey(settlement.friend) && (debt.repaid ?? 0) > 0) {
+          const reversed = Math.min(debt.repaid ?? 0, settlement.amount);
+          await tablesDB.updateRow({
+            databaseId: DB,
+            tableId: TABLE.friendPaid,
+            rowId: debt.id,
+            data: { repaid: Math.max(0, (debt.repaid ?? 0) - reversed) },
+          });
         }
       }
-
-      if (settlement.direction === "to_friend") {
-        friendPaidExpenses = friendPaidExpenses.map((debt) => {
-          const allocation = allocations.find((item) => item.targetId === debt.expenseId);
-          if (!allocation) return debt;
-          const repaid = Math.max(0, (debt.repaid ?? 0) - allocation.amount);
-          return {
-            ...debt,
-            repaid,
-            repayments: (debt.repayments ?? []).filter((payment) =>
-              payment.timestamp !== settlement.timestamp || payment.amount !== allocation.amount),
-          };
-        });
-        borrowings = borrowings.map((borrowing) => {
-          const allocation = allocations.find((item) => item.targetId === borrowing.id);
-          if (!allocation) return borrowing;
-          const repaid = Math.max(0, borrowing.repaid - allocation.amount);
-          return {
-            ...borrowing,
-            repaid,
-            repayments: (borrowing.repayments ?? []).filter((payment) =>
-              payment.timestamp !== settlement.timestamp || payment.amount !== allocation.amount),
-          };
-        });
-      } else {
-        loans = loans.map((loan) => {
-          const allocation = allocations.find((item) => item.targetId === loan.id);
-          if (!allocation) return loan;
-          const repaid = Math.max(0, loan.repaid - allocation.amount);
-          return {
-            ...loan,
-            repaid,
-            repayments: (loan.repayments ?? []).filter((payment) =>
-              payment.timestamp !== settlement.timestamp || payment.amount !== allocation.amount),
-          };
-        });
+    } else {
+      for (const loan of finance.loans) {
+        if (friendNameKey(loan.friend) === friendNameKey(settlement.friend) && loan.repaid > 0) {
+          const reversed = Math.min(loan.repaid, settlement.amount);
+          await tablesDB.updateRow({
+            databaseId: DB,
+            tableId: TABLE.loans,
+            rowId: loan.id,
+            data: { repaid: Math.max(0, loan.repaid - reversed) },
+          });
+        }
       }
     }
+  }
 
-    const removedSettlementIds = new Set(
-      removedSettlements.map((item) => item.expenseId).filter((id): id is string => !!id),
-    );
-    return {
-      ...finance,
-      loans,
-      friendPaidExpenses,
-      borrowings,
-      settlements: settlements.filter((item) => !item.expenseId || !removedSettlementIds.has(item.expenseId)),
-      // A refund belongs to its expense: deleting the expense deletes the refund with it.
-      refunds: (finance.refunds ?? []).filter((item) => !removed.has(item.expenseId)),
-    };
-  }, emptyFinance);
+  // Delete refunds from prefs (they're still in prefs)
+  await mutateJSON<Partial<FinanceData>>(PREF_KEY, (prefs) => ({
+    ...prefs,
+    refunds: (prefs.refunds ?? []).filter((item) => !removed.has(item.expenseId)),
+  }), {});
 }
 
 export async function replaceExpenseFinanceData(
   expenseId: string,
-  friendPaid: FriendPaidExpense | null,
+  friendPaid: Omit<FriendPaidExpense, "id" | "repaid"> | null,
   loans: Array<Omit<Loan, "id" | "repaid">>,
   borrowing: { lender: string; amount: number; note: string; timestamp: string } | null = null,
 ) {
   // Editing a transaction must not erase settlements already applied to it, so repayment history and
   // record ids (which settlement allocations point to) are carried over to the rewritten entries.
-  await mutateJSON<FinanceData>(PREF_KEY, (finance) => {
-    const previousDebt = (finance.friendPaidExpenses ?? []).find((item) => item.expenseId === expenseId);
-    const previousLoans = finance.loans.filter((loan) => loan.expenseId === expenseId);
-    const previousBorrowing = (finance.borrowings ?? []).find((item) => item.expenseId === expenseId);
-    return {
-      salary: finance.salary,
-      salaryCredits: finance.salaryCredits ?? [],
-      settlements: finance.settlements ?? [],
-      refunds: finance.refunds ?? [],
-      friendPaidExpenses: [
-        ...(finance.friendPaidExpenses ?? []).filter((item) => item.expenseId !== expenseId),
-        ...(friendPaid ? [{
-          ...friendPaid,
-          friend: normalizeFriendName(friendPaid.friend),
-          repaid: previousDebt && friendNameKey(previousDebt.friend) === friendNameKey(friendPaid.friend)
-            ? Math.min(previousDebt.repaid ?? 0, friendPaid.amount) : 0,
-          repayments: previousDebt && friendNameKey(previousDebt.friend) === friendNameKey(friendPaid.friend)
-            ? previousDebt.repayments ?? [] : [],
-        }] : []),
-      ],
-      loans: [
-        ...finance.loans.filter((loan) => loan.expenseId !== expenseId),
-        ...loans.map((loan) => {
-          const previous = previousLoans.find((item) => friendNameKey(item.friend) === friendNameKey(loan.friend));
-          return {
-            ...loan,
-            friend: normalizeFriendName(loan.friend),
-            id: previous?.id ?? ID.unique(),
-            repaid: Math.min(previous?.repaid ?? 0, loan.amount),
-            repayments: previous?.repayments ?? [],
-          };
-        }),
-      ],
-      borrowings: [
-        ...(finance.borrowings ?? []).filter((item) => item.expenseId !== expenseId),
-        ...(borrowing ? [{
-          ...borrowing,
-          lender: normalizeFriendName(borrowing.lender),
-          id: previousBorrowing?.id ?? ID.unique(),
-          repaid: Math.min(previousBorrowing?.repaid ?? 0, borrowing.amount),
-          repayments: previousBorrowing?.repayments ?? [],
-          expenseId,
-        }] : []),
-      ],
-    };
-  }, emptyFinance);
+  const user = await account.get();
+  const userId = user.$id;
+  const finance = await getFinance();
+
+  const previousDebt = (finance.friendPaidExpenses ?? []).find((item) => item.expenseId === expenseId);
+  const previousLoans = finance.loans.filter((loan) => loan.expenseId === expenseId);
+  const previousBorrowing = (finance.borrowings ?? []).find((item) => item.expenseId === expenseId);
+
+  // Delete old friend-paid expense if exists
+  if (previousDebt) {
+    await tablesDB.deleteRow({ databaseId: DB, tableId: TABLE.friendPaid, rowId: previousDebt.id });
+  }
+
+  // Create new friend-paid expense if needed
+  if (friendPaid) {
+    const repaid = previousDebt && friendNameKey(previousDebt.friend) === friendNameKey(friendPaid.friend)
+      ? Math.min(previousDebt.repaid ?? 0, friendPaid.amount) : 0;
+
+    await tablesDB.createRow({
+      databaseId: DB,
+      tableId: TABLE.friendPaid,
+      rowId: ID.unique(),
+      data: {
+        expenseId,
+        friend: normalizeFriendName(friendPaid.friend),
+        amount: friendPaid.amount,
+        originalAmount: friendPaid.originalAmount || null,
+        personalShare: friendPaid.personalShare || null,
+        timestamp: friendPaid.timestamp,
+        repaid,
+      },
+      permissions: ownerPerms(userId),
+    });
+  }
+
+  // Delete old loans
+  for (const oldLoan of previousLoans) {
+    await tablesDB.deleteRow({ databaseId: DB, tableId: TABLE.loans, rowId: oldLoan.id });
+  }
+
+  // Create new loans
+  for (const loan of loans) {
+    const previous = previousLoans.find((item) => friendNameKey(item.friend) === friendNameKey(loan.friend));
+    const loanId = previous?.id ?? ID.unique();
+    const repaid = Math.min(previous?.repaid ?? 0, loan.amount);
+
+    await tablesDB.createRow({
+      databaseId: DB,
+      tableId: TABLE.loans,
+      rowId: loanId,
+      data: {
+        friend: normalizeFriendName(loan.friend),
+        amount: loan.amount,
+        repaid,
+        note: loan.note || '',
+        timestamp: loan.timestamp,
+        expenseId,
+        opening: false,
+      },
+      permissions: ownerPerms(userId),
+    });
+  }
+
+  // Delete old borrowing if exists
+  if (previousBorrowing) {
+    await tablesDB.deleteRow({ databaseId: DB, tableId: TABLE.borrowings, rowId: previousBorrowing.id });
+  }
+
+  // Create new borrowing if needed
+  if (borrowing) {
+    const borrowingId = previousBorrowing?.id ?? ID.unique();
+    const repaid = Math.min(previousBorrowing?.repaid ?? 0, borrowing.amount);
+
+    await tablesDB.createRow({
+      databaseId: DB,
+      tableId: TABLE.borrowings,
+      rowId: borrowingId,
+      data: {
+        lender: normalizeFriendName(borrowing.lender),
+        amount: borrowing.amount,
+        repaid,
+        note: borrowing.note || '',
+        timestamp: borrowing.timestamp,
+        expenseId,
+        opening: false,
+      },
+      permissions: ownerPerms(userId),
+    });
+  }
 }
 
 export function normalizeFriendName(name: string) {
@@ -562,20 +626,28 @@ export async function addRefund(expense: { $id: string; amount: number; note: st
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");
   if (!Number.isFinite(new Date(timestamp).getTime())) throw new Error("Enter a valid refund date.");
   if (isSettlementNote(expense.note)) throw new Error("Payments between people can't be refunded. Delete the payment instead.");
-  let created!: Refund;
-  await mutateJSON<FinanceData>(PREF_KEY, (finance) => {
-    const room = refundableAmount(expense, finance);
-    if (amount > room + 0.005) {
-      throw new Error(room > 0
-        ? `You can refund up to ${money(room)} of this expense. The rest belongs to the people you split it with.`
-        : "This expense has already been refunded in full.");
-    }
-    created = { id: ID.unique(), expenseId: expense.$id, amount: Math.round(amount * 100) / 100, timestamp, ...(note.trim() ? { note: note.trim() } : {}) };
-    return { ...finance, refunds: [...(finance.refunds ?? []), created] };
-  }, emptyFinance);
+
+  const finance = await getFinance();
+  const room = refundableAmount(expense, finance);
+  if (amount > room + 0.005) {
+    throw new Error(room > 0
+      ? `You can refund up to ${money(room)} of this expense. The rest belongs to the people you split it with.`
+      : "This expense has already been refunded in full.");
+  }
+
+  const created: Refund = { id: ID.unique(), expenseId: expense.$id, amount: Math.round(amount * 100) / 100, timestamp, ...(note.trim() ? { note: note.trim() } : {}) };
+
+  await mutateJSON<Partial<FinanceData>>(PREF_KEY, (prefs) => ({
+    ...prefs,
+    refunds: [...(prefs.refunds ?? []), created],
+  }), {});
+
   return created;
 }
 
 export async function removeRefund(refundId: string) {
-  await mutateJSON<FinanceData>(PREF_KEY, (finance) => ({ ...finance, refunds: (finance.refunds ?? []).filter((item) => item.id !== refundId) }), emptyFinance);
+  await mutateJSON<Partial<FinanceData>>(PREF_KEY, (prefs) => ({
+    ...prefs,
+    refunds: (prefs.refunds ?? []).filter((item) => item.id !== refundId),
+  }), {});
 }

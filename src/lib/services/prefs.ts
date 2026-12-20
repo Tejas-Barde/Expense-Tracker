@@ -15,7 +15,14 @@ export async function getJSON<T>(key: string, fallback: T): Promise<T> {
 export async function setJSON(key: string, value: unknown) {
   await queuePrefsMutation(async () => {
     const p = await account.getPrefs();
-    await account.updatePrefs({ ...p, [key]: JSON.stringify(value) });
+    // Filter out any non-string values to ensure valid prefs object
+    const validPrefs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(p)) {
+      if (typeof v === 'string') {
+        validPrefs[k] = v;
+      }
+    }
+    await account.updatePrefs({ ...validPrefs, [key]: JSON.stringify(value) });
   });
 }
 
@@ -29,7 +36,16 @@ export async function mutateJSON<T>(key: string, mutation: (current: T) => T, fa
       current = fallback;
     }
     const updated = mutation(current);
-    await account.updatePrefs({ ...p, [key]: JSON.stringify(updated) });
+    // Filter out any non-string values to ensure valid prefs object
+    const validPrefs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(p)) {
+      if (typeof v === 'string') {
+        validPrefs[k] = v;
+      }
+    }
+    const updatedStr = JSON.stringify(updated);
+    const payload = { ...validPrefs, [key]: updatedStr };
+    await account.updatePrefs(payload);
     return updated;
   });
 }

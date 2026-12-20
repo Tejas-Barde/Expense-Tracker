@@ -15,12 +15,22 @@ const expensesTableId = requireEnv(
   "VITE_TABLE_EXPENSES",
   import.meta.env.VITE_TABLE_EXPENSES || import.meta.env.VITE_COL_EXPENSES,
 );
+const loansTableId = requireEnv("VITE_TABLE_LOANS", import.meta.env.VITE_TABLE_LOANS);
+const friendPaidTableId = requireEnv("VITE_TABLE_FRIEND_PAID", import.meta.env.VITE_TABLE_FRIEND_PAID);
+const borrowingsTableId = requireEnv("VITE_TABLE_BORROWINGS", import.meta.env.VITE_TABLE_BORROWINGS);
+const settlementsTableId = requireEnv("VITE_TABLE_SETTLEMENTS", import.meta.env.VITE_TABLE_SETTLEMENTS);
 
 export const client = new Client().setEndpoint(endpoint).setProject(projectId);
 export const account = new Account(client);
 export const tablesDB = new TablesDB(client);
 export const DB = databaseId;
-export const TABLE = { expenses: expensesTableId };
+export const TABLE = {
+  expenses: expensesTableId,
+  loans: loansTableId,
+  friendPaid: friendPaidTableId,
+  borrowings: borrowingsTableId,
+  settlements: settlementsTableId,
+};
 /** Row-level permissions scoped strictly to the owner. */
 export const ownerPerms = (uid: string) => [
   Permission.read(Role.user(uid)), Permission.update(Role.user(uid)), Permission.delete(Role.user(uid)),

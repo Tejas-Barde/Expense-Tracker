@@ -14,6 +14,7 @@ export interface Loan {
   repayments?: { amount: number; timestamp: string }[];
 }
 export interface FriendPaidExpense {
+  id: string;
   expenseId: string;
   friend: string;
   amount: number;
@@ -60,6 +61,7 @@ export interface FinanceData {
 }
 
 export interface Settlement {
+  id: string;
   expenseId?: string;
   friend: string;
   direction: "to_friend" | "from_friend";
