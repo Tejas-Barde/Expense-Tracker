@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Migrate Finance Data to Tables</title>
+  <style>
+    body { font-family: system-ui; padding: 20px; max-width: 900px; margin: 0 auto; }
+    button { padding: 12px 24px; margin: 10px 5px; font-size: 16px; cursor: pointer; background: #10b981; color: white; border: none; border-radius: 6px; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .success { color: green; font-weight: bold; }
+    .error { color: red; font-weight: bold; }
+    .warning { color: orange; }
+    pre { background: #f5f5f5; padding: 15px; overflow: auto; border-radius: 6px; }
+    .step { background: #f0f9ff; padding: 15px; margin: 10px 0; border-left: 4px solid #0ea5e9; }
+  </style>
+</head>
+<body>
+  <h1>🔄 Migrate Finance Data to Database Tables</h1>
+
+  <div class="step">
+    <h3>Before You Start:</h3>
+    <ol>
+      <li>Create all 4 tables in Appwrite Console (loans, friendPaidExpenses, borrowings, settlements)</li>
+      <li>Add their IDs to your .env file</li>
+      <li>Restart dev server: <code>npm run dev</code></li>
+      <li>Refresh this page</li>
+    </ol>
+  </div>
+
+  <button onclick="checkSetup()" id="checkBtn">1. Check Setup</button>
+  <button onclick="previewMigration()" id="previewBtn" disabled>2. Preview Migration</button>
+  <button onclick="runMigration()" id="migrateBtn" disabled>3. Run Migration</button>
+  <button onclick="verifyMigration()" id="verifyBtn" disabled>4. Verify Migration</button>
+  <button onclick="cleanupPrefs()" id="cleanupBtn" disabled>5. Cleanup Old Prefs</button>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { account, tablesDB, DB, TABLE, ID, ownerPerms } from './src/lib/appwrite/client.js';
+
+    let financeData = null;
+    let userId = null;
+
+    window.checkSetup = async function() {
+      const output = document.getElementById('output');
+      output.innerHTML = '<p>Checking setup...</p>';
+
+      try {
+        // Get current user
+        const user = await account.get();
+        userId = user.$id;
+
+        // Check if tables exist
+        const tables = TABLE;
+        const checks = {
+          loans: tables.loans,
+          friendPaid: tables.friendPaid,
+          borrowings: tables.borrowings,
+          settlements: tables.settlements
+        };
+
+        // Load current finance data from prefs
+        const prefs = await account.getPrefs();
+        financeData = JSON.parse(prefs.finance || '{}');
+
+        const stats = `
+          <h3 class="success">✓ Setup Complete!</h3>
+          <pre>
+User ID: ${userId}
+
+Table IDs:
+  loans: ${checks.loans}
+  friendPaid: ${checks.friendPaid}
+  borrowings: ${checks.borrowings}
+  settlements: ${checks.settlements}
+
+Data to Migrate:
+  ${financeData.loans?.length || 0} loans
+  ${financeData.friendPaidExpenses?.length || 0} friend-paid expenses
+  ${financeData.borrowings?.length || 0} borrowings
+  ${financeData.settlements?.length || 0} settlements
+
+Current prefs size: ${prefs.finance?.length || 0} bytes
+          </pre>
+          <p class="success">Ready to migrate! Click "2. Preview Migration"</p>
+        `;
+
+        output.innerHTML = stats;
+        document.getElementById('previewBtn').disabled = false;
+      } catch (error) {
+        output.innerHTML = `<p class="error">❌ Error: ${error.message}</p>
+          <p>Make sure you:</p>
+          <ol>
+            <li>Created all 4 tables in Appwrite</li>
+            <li>Added their IDs to .env</li>
+            <li>Restarted the dev server</li>
+            <li>Refreshed this page</li>
+          </ol>`;
+      }
+    };
+
+    window.previewMigration = async function() {
+      const output = document.getElementById('output');
+
+      const preview = `
+        <h3>📋 Migration Preview</h3>
+        <p>The following data will be migrated to database tables:</p>
+        <pre>
+Loans (${financeData.loans?.length || 0} records):
+${(financeData.loans || []).slice(0, 3).map(l => `  - ${l.friend}: ₹${l.amount} (repaid: ₹${l.repaid})`).join('\n')}
+${financeData.loans?.length > 3 ? `  ... and ${financeData.loans.length - 3} more` : ''}
+
+Friend-Paid Expenses (${financeData.friendPaidExpenses?.length || 0} records):
+${(financeData.friendPaidExpenses || []).slice(0, 3).map(f => `  - ${f.friend}: ₹${f.amount} (expenseId: ${f.expenseId})`).join('\n')}
+${financeData.friendPaidExpenses?.length > 3 ? `  ... and ${financeData.friendPaidExpenses.length - 3} more` : ''}
+
+Borrowings (${financeData.borrowings?.length || 0} records):
+${(financeData.borrowings || []).slice(0, 3).map(b => `  - From ${b.lender}: ₹${b.amount} (repaid: ₹${b.repaid})`).join('\n')}
+${financeData.borrowings?.length > 3 ? `  ... and ${financeData.borrowings.length - 3} more` : ''}
+
+Settlements (${financeData.settlements?.length || 0} records):
+${(financeData.settlements || []).slice(0, 3).map(s => `  - ${s.direction} ${s.friend}: ₹${s.amount}`).join('\n')}
+${financeData.settlements?.length > 3 ? `  ... and ${financeData.settlements.length - 3} more` : ''}
+        </pre>
+        <p class="warning">⚠️ This will create ${(financeData.loans?.length || 0) + (financeData.friendPaidExpenses?.length || 0) + (financeData.borrowings?.length || 0) + (financeData.settlements?.length || 0)} database records.</p>
+        <p>Click "3. Run Migration" when ready.</p>
+      `;
+
+      output.innerHTML = preview;
+      document.getElementById('migrateBtn').disabled = false;
+    };
+
+    window.runMigration = async function() {
+      const output = document.getElementById('output');
+
+      if (!confirm('Start migration? This will copy all finance data to database tables.')) return;
+
+      output.innerHTML = '<p>🔄 Migrating... Please wait...</p>';
+      document.getElementById('migrateBtn').disabled = true;
+
+      let progress = '';
+      const updateProgress = (msg) => {
+        progress += msg + '\n';
+        output.innerHTML = `<pre>${progress}</pre>`;
+      };
+
+      try {
+        // Helper to add delay between requests
+        const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+        // Migrate loans
+        updateProgress(`Migrating ${financeData.loans?.length || 0} loans...`);
+        for (let i = 0; i < (financeData.loans || []).length; i++) {
+          const loan = financeData.loans[i];
+          if (i > 0 && i % 10 === 0) {
+            updateProgress(`  Progress: ${i}/${financeData.loans.length} loans...`);
+            await delay(2000); // 2 second pause every 10 records
+          }
+          try {
+            await tablesDB.createRow({
+              databaseId: DB,
+              tableId: TABLE.loans,
+              rowId: loan.id || ID.unique(),
+              data: {
+                friend: loan.friend,
+                amount: loan.amount,
+                repaid: loan.repaid,
+                note: loan.note || '',
+                timestamp: loan.timestamp,
+                expenseId: loan.expenseId || null,
+                opening: loan.opening || false
+              },
+              permissions: ownerPerms(userId)
+            });
+          } catch (err) {
+            if (err.code !== 409) throw err; // Skip if already exists
+          }
+        }
+        updateProgress(`✓ Loans migrated`);
+
+        // Migrate friendPaidExpenses
+        updateProgress(`Migrating ${financeData.friendPaidExpenses?.length || 0} friend-paid expenses...`);
+        for (let i = 0; i < (financeData.friendPaidExpenses || []).length; i++) {
+          const fpe = financeData.friendPaidExpenses[i];
+          if (i > 0 && i % 10 === 0) {
+            updateProgress(`  Progress: ${i}/${financeData.friendPaidExpenses.length} friend-paid...`);
+            await delay(2000);
+          }
+          try {
+            await tablesDB.createRow({
+              databaseId: DB,
+              tableId: TABLE.friendPaid,
+              rowId: ID.unique(),
+              data: {
+                expenseId: fpe.expenseId,
+                friend: fpe.friend,
+                amount: fpe.amount,
+                originalAmount: fpe.originalAmount || null,
+                personalShare: fpe.personalShare || null,
+                timestamp: fpe.timestamp,
+                repaid: fpe.repaid || 0
+              },
+              permissions: ownerPerms(userId)
+            });
+          } catch (err) {
+            if (err.code !== 409 && !err.message?.includes('Rate limit')) throw err;
+            if (err.message?.includes('Rate limit')) {
+              updateProgress(`  Rate limit hit, waiting 10 seconds...`);
+              await delay(10000);
+              i--; // Retry this record
+            }
+          }
+        }
+        updateProgress(`✓ Friend-paid expenses migrated`);
+
+        // Migrate borrowings
+        updateProgress(`Migrating ${financeData.borrowings?.length || 0} borrowings...`);
+        for (let i = 0; i < (financeData.borrowings || []).length; i++) {
+          const borrowing = financeData.borrowings[i];
+          if (i > 0 && i % 10 === 0) {
+            updateProgress(`  Progress: ${i}/${financeData.borrowings.length} borrowings...`);
+            await delay(2000);
+          }
+          try {
+            await tablesDB.createRow({
+              databaseId: DB,
+              tableId: TABLE.borrowings,
+              rowId: borrowing.id || ID.unique(),
+              data: {
+                lender: borrowing.lender,
+                amount: borrowing.amount,
+                repaid: borrowing.repaid,
+                note: borrowing.note || '',
+                timestamp: borrowing.timestamp,
+                expenseId: borrowing.expenseId || null,
+                opening: borrowing.opening || false
+              },
+              permissions: ownerPerms(userId)
+            });
+          } catch (err) {
+            if (err.code !== 409 && !err.message?.includes('Rate limit')) throw err;
+            if (err.message?.includes('Rate limit')) {
+              updateProgress(`  Rate limit hit, waiting 10 seconds...`);
+              await delay(10000);
+              i--;
+            }
+          }
+        }
+        updateProgress(`✓ Borrowings migrated`);
+
+        // Migrate settlements
+        updateProgress(`Migrating ${financeData.settlements?.length || 0} settlements...`);
+        for (let i = 0; i < (financeData.settlements || []).length; i++) {
+          const settlement = financeData.settlements[i];
+          if (i > 0 && i % 10 === 0) {
+            updateProgress(`  Progress: ${i}/${financeData.settlements.length} settlements...`);
+            await delay(2000);
+          }
+          try {
+            await tablesDB.createRow({
+              databaseId: DB,
+              tableId: TABLE.settlements,
+              rowId: ID.unique(),
+              data: {
+                expenseId: settlement.expenseId || null,
+                friend: settlement.friend,
+                direction: settlement.direction,
+                amount: settlement.amount,
+                timestamp: settlement.timestamp
+              },
+              permissions: ownerPerms(userId)
+            });
+          } catch (err) {
+            if (err.code !== 409 && !err.message?.includes('Rate limit')) throw err;
+            if (err.message?.includes('Rate limit')) {
+              updateProgress(`  Rate limit hit, waiting 10 seconds...`);
+              await delay(10000);
+              i--;
+            }
+          }
+        }
+        updateProgress(`✓ Settlements migrated`);
+
+        updateProgress(`\n✅ Migration Complete!`);
+        document.getElementById('verifyBtn').disabled = false;
+
+      } catch (error) {
+        updateProgress(`\n❌ Error: ${error.message}`);
+      }
+    };
+
+    window.verifyMigration = async function() {
+      const output = document.getElementById('output');
+      output.innerHTML = '<p>Verifying migration...</p>';
+
+      try {
+        const { Query } = await import('appwrite');
+
+        const loansCount = await tablesDB.listRows({ databaseId: DB, tableId: TABLE.loans, queries: [Query.limit(1)] });
+        const friendPaidCount = await tablesDB.listRows({ databaseId: DB, tableId: TABLE.friendPaid, queries: [Query.limit(1)] });
+        const borrowingsCount = await tablesDB.listRows({ databaseId: DB, tableId: TABLE.borrowings, queries: [Query.limit(1)] });
+        const settlementsCount = await tablesDB.listRows({ databaseId: DB, tableId: TABLE.settlements, queries: [Query.limit(1)] });
+
+        const result = `
+          <h3 class="success">✓ Verification Complete</h3>
+          <pre>
+Database Tables:
+  Loans: ${loansCount.total || loansCount.rows?.length || 0} records
+  Friend-Paid: ${friendPaidCount.total || friendPaidCount.rows?.length || 0} records
+  Borrowings: ${borrowingsCount.total || borrowingsCount.rows?.length || 0} records
+  Settlements: ${settlementsCount.total || settlementsCount.rows?.length || 0} records
+
+Original Prefs:
+  Loans: ${financeData.loans?.length || 0}
+  Friend-Paid: ${financeData.friendPaidExpenses?.length || 0}
+  Borrowings: ${financeData.borrowings?.length || 0}
+  Settlements: ${financeData.settlements?.length || 0}
+          </pre>
+          ${(loansCount.total || loansCount.rows?.length || 0) === (financeData.loans?.length || 0) &&
+            (friendPaidCount.total || friendPaidCount.rows?.length || 0) === (financeData.friendPaidExpenses?.length || 0) &&
+            (borrowingsCount.total || borrowingsCount.rows?.length || 0) === (financeData.borrowings?.length || 0) &&
+            (settlementsCount.total || settlementsCount.rows?.length || 0) === (financeData.settlements?.length || 0)
+            ? '<p class="success">✅ All data migrated successfully!</p><p>Click "5. Cleanup Old Prefs" to remove old data.</p>'
+            : '<p class="error">⚠️ Count mismatch! Check the data before cleaning up.</p>'}
+        `;
+
+        output.innerHTML = result;
+        document.getElementById('cleanupBtn').disabled = false;
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">Error: ${error.message}</p>`;
+      }
+    };
+
+    window.cleanupPrefs = async function() {
+      const output = document.getElementById('output');
+
+      if (!confirm('Remove migrated data from preferences? Keep only salary, salaryCredits, and refunds.')) return;
+
+      try {
+        const prefs = await account.getPrefs();
+        const newFinance = {
+          salary: financeData.salary || 0,
+          salaryCredits: financeData.salaryCredits || [],
+          loans: [], // Now empty
+          friendPaidExpenses: [], // Now empty
+          borrowings: [], // Now empty
+          settlements: [], // Now empty
+          refunds: financeData.refunds || []
+        };
+
+        await account.updatePrefs({ ...prefs, finance: JSON.stringify(newFinance) });
+
+        output.innerHTML = `
+          <h3 class="success">✅ Cleanup Complete!</h3>
+          <p>Finance prefs size reduced from ${prefs.finance.length} to ${JSON.stringify(newFinance).length} bytes</p>
+          <p class="warning">⚠️ Important: Now update your code to read from tables instead of prefs!</p>
+        `;
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">Error: ${error.message}</p>`;
+      }
+    };
+  </script>
+</body>
+</html>

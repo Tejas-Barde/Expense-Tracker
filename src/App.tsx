@@ -5,6 +5,7 @@ import { Toaster, toast } from "sonner";
 import EmiForm from "./components/forms/EmiForm";
 import SavingsModal from "./components/SavingsModal";
 import Emis from "./pages/Emis";
+import { BackupAndFix } from "./pages/BackupAndFix";
 import { materializeDueEmis } from "./lib/services/emis";
 import { money } from "./lib/utils";
 import { AuthProvider, useAuth } from "./lib/auth";
@@ -156,7 +157,7 @@ export default function App() {
   return (
     <QueryClientProvider client={qc}><AuthProvider><ConfirmProvider><BrowserRouter>
       <Routes><Route path="/login" element={<Auth />} />
-        <Route element={<Layout />}><Route index element={<Dashboard />} /><Route path="history" element={<Expenses />} /><Route path="expenses" element={<Expenses />} /><Route path="owing" element={<Owing />} /><Route path="trips" element={<Trips />} /><Route path="emis" element={<Emis />} /></Route></Routes>
+        <Route element={<Layout />}><Route index element={<Dashboard />} /><Route path="history" element={<Expenses />} /><Route path="expenses" element={<Expenses />} /><Route path="owing" element={<Owing />} /><Route path="trips" element={<Trips />} /><Route path="emis" element={<Emis />} /><Route path="backup-fix" element={<BackupAndFix />} /></Route></Routes>
       <Toaster theme="dark" position="top-center" closeButton duration={4500} gap={10} offset="calc(env(safe-area-inset-top) + 12px)" />
     </BrowserRouter></ConfirmProvider></AuthProvider></QueryClientProvider>
   );

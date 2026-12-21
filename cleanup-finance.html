@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Finance Data Cleanup</title>
+  <style>
+    body { font-family: system-ui; padding: 20px; max-width: 800px; margin: 0 auto; }
+    button { padding: 10px 20px; margin: 10px 5px; font-size: 16px; cursor: pointer; }
+    .success { color: green; } .error { color: red; }
+    pre { background: #f5f5f5; padding: 10px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>Finance Data Cleanup Tool</h1>
+  <p>Your finance preferences have grown too large (~52KB). Clean up old data:</p>
+
+  <button onclick="showStats()">1. Show Stats</button>
+  <button onclick="removeSettled()">2. Remove Fully Settled Items</button>
+  <button onclick="archiveOld()">3. Archive Items Older Than 6 Months</button>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { account } from './src/lib/appwrite/client.js';
+
+    window.showStats = async function() {
+      const output = document.getElementById('output');
+      try {
+        const prefs = await account.getPrefs();
+        const finance = JSON.parse(prefs.finance || '{}');
+
+        const stats = `
+          <h3>Current Stats:</h3>
+          <pre>
+Loans: ${finance.loans?.length || 0}
+  - Fully repaid: ${finance.loans?.filter(l => l.amount === l.repaid).length || 0}
+  - Partially repaid: ${finance.loans?.filter(l => l.repaid > 0 && l.repaid < l.amount).length || 0}
+  - Unpaid: ${finance.loans?.filter(l => l.repaid === 0).length || 0}
+
+Friend Paid Expenses: ${finance.friendPaidExpenses?.length || 0}
+  - Fully settled: ${finance.friendPaidExpenses?.filter(f => (f.repaid || 0) === f.amount).length || 0}
+  - Partially settled: ${finance.friendPaidExpenses?.filter(f => (f.repaid || 0) > 0 && (f.repaid || 0) < f.amount).length || 0}
+  - Unpaid: ${finance.friendPaidExpenses?.filter(f => (f.repaid || 0) === 0).length || 0}
+
+Borrowings: ${finance.borrowings?.length || 0}
+  - Fully repaid: ${finance.borrowings?.filter(b => b.amount === b.repaid).length || 0}
+
+Settlements: ${finance.settlements?.length || 0}
+Refunds: ${finance.refunds?.length || 0}
+
+Total JSON size: ${prefs.finance?.length || 0} bytes
+          </pre>
+        `;
+        output.innerHTML = stats;
+      } catch (error) {
+        output.innerHTML = `<p class="error">Error: ${error.message}</p>`;
+      }
+    };
+
+    window.removeSettled = async function() {
+      const output = document.getElementById('output');
+      if (!confirm('Remove all fully settled/repaid items? This cannot be undone.')) return;
+
+      try {
+        const prefs = await account.getPrefs();
+        const finance = JSON.parse(prefs.finance || '{}');
+
+        const before = JSON.stringify(finance).length;
+
+        // Keep only items that aren't fully settled
+        finance.loans = finance.loans?.filter(l => l.amount !== l.repaid) || [];
+        finance.friendPaidExpenses = finance.friendPaidExpenses?.filter(f => (f.repaid || 0) !== f.amount) || [];
+        finance.borrowings = finance.borrowings?.filter(b => b.amount !== b.repaid) || [];
+
+        const after = JSON.stringify(finance).length;
+
+        await account.updatePrefs({ ...prefs, finance: JSON.stringify(finance) });
+
+        output.innerHTML = `<p class="success">✓ Cleaned up! ${before} → ${after} bytes (saved ${before - after} bytes)</p>`;
+        showStats();
+      } catch (error) {
+        output.innerHTML = `<p class="error">Error: ${error.message}</p>`;
+      }
+    };
+
+    window.archiveOld = async function() {
+      const output = document.getElementById('output');
+      if (!confirm('Archive items older than 6 months? This cannot be undone.')) return;
+
+      try {
+        const prefs = await account.getPrefs();
+        const finance = JSON.parse(prefs.finance || '{}');
+
+        const before = JSON.stringify(finance).length;
+        const sixMonthsAgo = new Date();
+        sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
+
+        // Keep only recent items or items with outstanding balances
+        finance.loans = finance.loans?.filter(l =>
+          l.amount !== l.repaid || new Date(l.timestamp) > sixMonthsAgo
+        ) || [];
+        finance.friendPaidExpenses = finance.friendPaidExpenses?.filter(f =>
+          (f.repaid || 0) !== f.amount || new Date(f.timestamp) > sixMonthsAgo
+        ) || [];
+        finance.borrowings = finance.borrowings?.filter(b =>
+          b.amount !== b.repaid || new Date(b.timestamp) > sixMonthsAgo
+        ) || [];
+        finance.settlements = finance.settlements?.filter(s =>
+          new Date(s.timestamp) > sixMonthsAgo
+        ) || [];
+
+        const after = JSON.stringify(finance).length;
+
+        await account.updatePrefs({ ...prefs, finance: JSON.stringify(finance) });
+
+        output.innerHTML = `<p class="success">✓ Archived! ${before} → ${after} bytes (saved ${before - after} bytes)</p>`;
+        showStats();
+      } catch (error) {
+        output.innerHTML = `<p class="error">Error: ${error.message}</p>`;
+      }
+    };
+  </script>
+</body>
+</html>

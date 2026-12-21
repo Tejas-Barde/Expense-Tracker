@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Delete Recent Settlements</title>
+  <style>
+    body { font-family: system-ui; padding: 20px; max-width: 800px; margin: 0 auto; }
+    button { padding: 12px 24px; margin: 10px 5px; font-size: 16px; cursor: pointer; background: #ef4444; color: white; border: none; border-radius: 6px; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .success { color: green; font-weight: bold; }
+    .error { color: red; font-weight: bold; }
+    pre { background: #f5f5f5; padding: 15px; overflow: auto; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>🧹 Delete 46 Most Recent Settlements</h1>
+
+  <p>This will delete the 46 most recently created settlement records, leaving the original 23.</p>
+
+  <button onclick="deleteRecentSettlements()">Delete 46 Recent Settlements</button>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { tablesDB, DB, TABLE, Query } from './src/lib/appwrite/client.js';
+
+    window.deleteRecentSettlements = async function() {
+      const output = document.getElementById('output');
+      output.innerHTML = '<p>🔍 Finding most recent 46 settlements...</p>';
+
+      try {
+        // Fetch all settlements, ordered by $createdAt descending (newest first)
+        const allSettlements = [];
+        let offset = 0;
+        const limit = 100;
+
+        while (true) {
+          const result = await tablesDB.listRows({
+            databaseId: DB,
+            tableId: TABLE.settlements,
+            queries: [
+              Query.orderDesc('$createdAt'),
+              Query.limit(limit),
+              Query.offset(offset)
+            ]
+          });
+
+          allSettlements.push(...result.rows);
+
+          if (result.rows.length < limit) break;
+          offset += limit;
+        }
+
+        output.innerHTML = `<pre>Found ${allSettlements.length} total settlements.\nSelecting 46 most recent to delete...</pre>`;
+
+        // Take the first 46 (most recent)
+        const toDelete = allSettlements.slice(0, 46);
+
+        output.innerHTML = `<pre>Deleting 46 most recent settlements...\n</pre>`;
+
+        let deleted = 0;
+        for (const row of toDelete) {
+          await tablesDB.deleteRow({
+            databaseId: DB,
+            tableId: TABLE.settlements,
+            rowId: row.$id
+          });
+          deleted++;
+
+          if (deleted % 5 === 0) {
+            output.innerHTML = `<pre>Deleted ${deleted} / 46 settlements...</pre>`;
+          }
+        }
+
+        output.innerHTML = `<p class="success">✅ Deleted ${deleted} recent settlements!</p>
+          <p>Remaining: ${allSettlements.length - deleted} settlements (should be 23)</p>
+          <p>Go back to migration page and click "4. Verify Migration"</p>`;
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">❌ Error: ${error.message}</p>`;
+      }
+    };
+  </script>
+</body>
+</html>

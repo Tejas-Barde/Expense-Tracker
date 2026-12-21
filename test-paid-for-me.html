@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Test Paid For Me</title>
+  <style>
+    body { font-family: system-ui; padding: 20px; max-width: 800px; margin: 0 auto; }
+    button { padding: 12px 24px; margin: 10px 5px; font-size: 16px; cursor: pointer; background: #10b981; color: white; border: none; border-radius: 6px; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .success { color: green; font-weight: bold; }
+    .error { color: red; font-weight: bold; }
+    pre { background: #f5f5f5; padding: 15px; overflow: auto; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>🧪 Test "Paid For Me" Expense</h1>
+
+  <p>This will test if the refactored finance.ts code works correctly.</p>
+
+  <button onclick="testGetFinance()">1. Test getFinance()</button>
+  <button onclick="testCreatePaidForMe()">2. Test Create "Paid For Me"</button>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { account } from './src/lib/appwrite/client.js';
+    import { getFinance, addFriendPaidExpense } from './src/lib/services/finance.js';
+    import { addExpense } from './src/lib/services/expenses.js';
+
+    window.testGetFinance = async function() {
+      const output = document.getElementById('output');
+      output.innerHTML = '<p>🔍 Testing getFinance()...</p>';
+
+      try {
+        const user = await account.get();
+        output.innerHTML = `<pre>User: ${user.name} (${user.$id})</pre>`;
+
+        const finance = await getFinance();
+
+        output.innerHTML += `<pre>
+Finance Data Loaded:
+  Salary: ₹${finance.salary}
+  Salary Credits: ${finance.salaryCredits?.length || 0}
+  Refunds: ${finance.refunds?.length || 0}
+
+  Loans: ${finance.loans?.length || 0}
+  Friend Paid: ${finance.friendPaidExpenses?.length || 0}
+  Borrowings: ${finance.borrowings?.length || 0}
+  Settlements: ${finance.settlements?.length || 0}
+        </pre>`;
+
+        output.innerHTML += '<p class="success">✅ getFinance() works!</p>';
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">❌ Error: ${error.message}</p><pre>${error.stack}</pre>`;
+      }
+    };
+
+    window.testCreatePaidForMe = async function() {
+      const output = document.getElementById('output');
+
+      if (!confirm('Create a test "Paid For Me" expense?\n\nAmount: ₹50\nFriend: TestFriend\nCategory: Food & Dining\nNote: Test paid-for-me')) {
+        return;
+      }
+
+      output.innerHTML = '<p>🔄 Creating test expense...</p>';
+
+      try {
+        const user = await account.get();
+
+        // Step 1: Create the expense row
+        output.innerHTML = '<p>📝 Creating expense row...</p>';
+        const expense = await addExpense({
+          userId: user.$id,
+          amount: 50,
+          categoryId: 'food', // Assuming this exists
+          note: 'Test paid-for-me',
+          timestamp: new Date().toISOString()
+        });
+
+        output.innerHTML += `<pre>✓ Expense created: ${expense.$id}</pre>`;
+
+        // Step 2: Add friend-paid record
+        output.innerHTML += '<p>💰 Adding friend-paid record...</p>';
+        await addFriendPaidExpense({
+          expenseId: expense.$id,
+          friend: 'TestFriend',
+          amount: 50,
+          originalAmount: 50,
+          personalShare: 50,
+          timestamp: new Date().toISOString()
+        });
+
+        output.innerHTML += '<p class="success">✅ "Paid For Me" expense created successfully!</p>';
+        output.innerHTML += '<p>No "Invalid prefs param" error! 🎉</p>';
+
+        // Step 3: Verify it was saved
+        output.innerHTML += '<p>🔍 Verifying...</p>';
+        const finance = await getFinance();
+        const created = finance.friendPaidExpenses.find(f => f.expenseId === expense.$id);
+
+        if (created) {
+          output.innerHTML += `<pre>✓ Found in database:
+  Friend: ${created.friend}
+  Amount: ₹${created.amount}
+  Expense ID: ${created.expenseId}
+          </pre>`;
+        } else {
+          output.innerHTML += '<p class="error">⚠️ Not found in database (might be a cache issue)</p>';
+        }
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">❌ Error: ${error.message}</p><pre>${error.stack}</pre>`;
+      }
+    };
+  </script>
+</body>
+</html>

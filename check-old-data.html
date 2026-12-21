@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Check for Old Preferences Data</title>
+  <style>
+    body { font-family: system-ui; padding: 20px; max-width: 1000px; margin: 0 auto; }
+    button { padding: 12px 24px; margin: 10px 5px; font-size: 16px; cursor: pointer; background: #10b981; color: white; border: none; border-radius: 6px; }
+    .success { color: green; font-weight: bold; }
+    .error { color: red; font-weight: bold; }
+    .warning { color: orange; font-weight: bold; }
+    pre { background: #f5f5f5; padding: 15px; overflow: auto; border-radius: 6px; white-space: pre-wrap; max-height: 500px; }
+    .section { margin: 20px 0; padding: 15px; border: 1px solid #ddd; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>🔍 Check for Old Preferences Data</h1>
+
+  <p>This tool checks if your old finance data with repayments[] is still in Appwrite preferences.</p>
+
+  <button onclick="checkPreferences()">1. Check Current Preferences</button>
+  <button onclick="downloadBackup()" id="downloadBtn" disabled>2. Download Backup</button>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { account } from './src/lib/appwrite/client.js';
+
+    let oldFinanceData = null;
+
+    window.checkPreferences = async function() {
+      const output = document.getElementById('output');
+      output.innerHTML = '<p>Checking preferences...</p>';
+
+      try {
+        const prefs = await account.getPrefs();
+        const financeJson = prefs.finance || '{}';
+        const finance = JSON.parse(financeJson);
+
+        // Check if old data with repayments exists
+        const hasLoansInPrefs = Array.isArray(finance.loans) && finance.loans.length > 0;
+        const hasFriendPaidInPrefs = Array.isArray(finance.friendPaidExpenses) && finance.friendPaidExpenses.length > 0;
+        const hasBorrowingsInPrefs = Array.isArray(finance.borrowings) && finance.borrowings.length > 0;
+        const hasSettlementsInPrefs = Array.isArray(finance.settlements) && finance.settlements.length > 0;
+
+        // Check if any have repayments arrays
+        const loansWithRepayments = hasLoansInPrefs
+          ? finance.loans.filter(l => Array.isArray(l.repayments) && l.repayments.length > 0)
+          : [];
+        const friendPaidWithRepayments = hasFriendPaidInPrefs
+          ? finance.friendPaidExpenses.filter(f => Array.isArray(f.repayments) && f.repayments.length > 0)
+          : [];
+        const borrowingsWithRepayments = hasBorrowingsInPrefs
+          ? finance.borrowings.filter(b => Array.isArray(b.repayments) && b.repayments.length > 0)
+          : [];
+
+        const hasOldData = hasLoansInPrefs || hasFriendPaidInPrefs || hasBorrowingsInPrefs || hasSettlementsInPrefs;
+        const hasRepaymentData = loansWithRepayments.length > 0 ||
+                                friendPaidWithRepayments.length > 0 ||
+                                borrowingsWithRepayments.length > 0;
+
+        // Count total repayments
+        let totalRepayments = 0;
+        let totalRepaymentAmount = 0;
+
+        loansWithRepayments.forEach(l => {
+          totalRepayments += l.repayments.length;
+          totalRepaymentAmount += l.repayments.reduce((sum, r) => sum + r.amount, 0);
+        });
+        friendPaidWithRepayments.forEach(f => {
+          totalRepayments += f.repayments.length;
+          totalRepaymentAmount += f.repayments.reduce((sum, r) => sum + r.amount, 0);
+        });
+        borrowingsWithRepayments.forEach(b => {
+          totalRepayments += b.repayments.length;
+          totalRepaymentAmount += b.repayments.reduce((sum, r) => sum + r.amount, 0);
+        });
+
+        oldFinanceData = hasRepaymentData ? finance : null;
+
+        const report = `
+          <div class="section">
+            <h2 class="${hasRepaymentData ? 'success' : 'error'}">
+              ${hasRepaymentData ? '✅ OLD DATA FOUND!' : '❌ OLD DATA NOT FOUND'}
+            </h2>
+
+            <h3>Preferences Finance Data:</h3>
+            <pre>
+Size: ${financeJson.length} bytes
+
+Content:
+  Loans: ${finance.loans?.length || 0} records
+    - With repayments: ${loansWithRepayments.length}
+  Friend-Paid Expenses: ${finance.friendPaidExpenses?.length || 0} records
+    - With repayments: ${friendPaidWithRepayments.length}
+  Borrowings: ${finance.borrowings?.length || 0} records
+    - With repayments: ${borrowingsWithRepayments.length}
+  Settlements: ${finance.settlements?.length || 0} records
+  Refunds: ${finance.refunds?.length || 0} records
+
+Salary: ₹${finance.salary || 0}
+Salary Credits: ${finance.salaryCredits?.length || 0} records
+            </pre>
+
+            ${hasRepaymentData ? `
+              <div class="success">
+                <h3>🎉 GOOD NEWS!</h3>
+                <p>Your old data with repayments[] is still in preferences!</p>
+                <pre>
+Found ${totalRepayments} repayment transactions totaling ₹${totalRepaymentAmount.toFixed(2)}
+
+This is the data that was lost in the database migration.
+You can use this to reconstruct your financial history!
+                </pre>
+                <p class="warning">⚠️ <strong>DO NOT run step 5 "Cleanup Old Prefs" from the migration tool!</strong></p>
+                <p>That would permanently delete this data.</p>
+              </div>
+            ` : `
+              <div class="error">
+                <h3>❌ BAD NEWS</h3>
+                <p>The old data with repayments[] has already been deleted from preferences.</p>
+                ${hasOldData ? `
+                  <p>Some finance data exists in preferences, but it doesn't have the repayments[] arrays.
+                  This means step 5 "Cleanup Old Prefs" was already run, or the data was manually cleared.</p>
+                ` : `
+                  <p>Preferences have been completely cleaned up. The finance data only contains:</p>
+                  <ul>
+                    <li>Salary: ${finance.salary || 0}</li>
+                    <li>Salary Credits: ${finance.salaryCredits?.length || 0}</li>
+                    <li>Refunds: ${finance.refunds?.length || 0}</li>
+                  </ul>
+                `}
+                <p><strong>Recovery options:</strong></p>
+                <ol>
+                  <li>Check if you have a manual backup file</li>
+                  <li>Try to reconstruct repayments from settlement allocations (partial recovery)</li>
+                  <li>Accept the data loss and reset all repaid amounts to 0</li>
+                </ol>
+              </div>
+            `}
+          </div>
+
+          ${hasRepaymentData ? `
+            <div class="section">
+              <h3>Sample Repayment Data Found:</h3>
+              <pre>
+${loansWithRepayments.slice(0, 3).map(l => `
+Loan to ${l.friend}: ₹${l.amount} (repaid: ₹${l.repaid})
+  Repayments (${l.repayments.length}):
+${l.repayments.map(r => `    - ₹${r.amount} on ${new Date(r.timestamp).toLocaleDateString()}`).join('\n')}
+`).join('\n')}
+
+${friendPaidWithRepayments.slice(0, 2).map(f => `
+Friend-Paid by ${f.friend}: ₹${f.amount} (repaid: ₹${f.repaid})
+  Repayments (${f.repayments.length}):
+${f.repayments.map(r => `    - ₹${r.amount} on ${new Date(r.timestamp).toLocaleDateString()}`).join('\n')}
+`).join('\n')}
+              </pre>
+            </div>
+          ` : ''}
+
+          <div class="section">
+            <h3>All Preferences Keys:</h3>
+            <pre>${Object.keys(prefs).join(', ')}</pre>
+
+            <h3>Full Finance Object Structure:</h3>
+            <pre>${JSON.stringify(finance, null, 2).substring(0, 2000)}${JSON.stringify(finance, null, 2).length > 2000 ? '\n... (truncated)' : ''}</pre>
+          </div>
+        `;
+
+        output.innerHTML = report;
+        document.getElementById('downloadBtn').disabled = !hasRepaymentData;
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">Error: ${error.message}</p><pre>${error.stack}</pre>`;
+      }
+    };
+
+    window.downloadBackup = function() {
+      if (!oldFinanceData) {
+        alert('No old data to backup!');
+        return;
+      }
+
+      const backup = {
+        timestamp: new Date().toISOString(),
+        note: "Backup of old finance data with repayments before it's lost",
+        data: oldFinanceData
+      };
+
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `finance-backup-${new Date().toISOString().split('T')[0]}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      alert('Backup downloaded! Keep this file safe - you can use it to reconstruct your financial history.');
+    };
+  </script>
+</body>
+</html>

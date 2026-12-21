@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Diagnose Missing Repayments</title>
+  <style>
+    body { font-family: system-ui; padding: 20px; max-width: 1000px; margin: 0 auto; }
+    button { padding: 12px 24px; margin: 10px 5px; font-size: 16px; cursor: pointer; background: #10b981; color: white; border: none; border-radius: 6px; }
+    .error { color: red; font-weight: bold; }
+    .warning { color: orange; font-weight: bold; }
+    .info { color: blue; }
+    pre { background: #f5f5f5; padding: 15px; overflow: auto; border-radius: 6px; white-space: pre-wrap; }
+    table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    th { background-color: #f0f9ff; }
+  </style>
+</head>
+<body>
+  <h1>🔍 Diagnose Missing Repayments Data</h1>
+
+  <p class="warning">This tool checks for inconsistencies caused by the database migration where repayments[] arrays were lost.</p>
+
+  <button onclick="runDiagnosis()">Run Diagnosis</button>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { account, tablesDB, DB, TABLE, Query } from './src/lib/appwrite/client.js';
+
+    // Helper to fetch all rows
+    async function fetchAllRows(tableId) {
+      const all = [];
+      let offset = 0;
+      const limit = 500;
+
+      while (true) {
+        const result = await tablesDB.listRows({
+          databaseId: DB,
+          tableId,
+          queries: [Query.limit(limit), Query.offset(offset)]
+        });
+
+        all.push(...result.rows);
+        if (result.rows.length < limit) break;
+        offset += limit;
+      }
+
+      return all;
+    }
+
+    window.runDiagnosis = async function() {
+      const output = document.getElementById('output');
+      output.innerHTML = '<p>Running diagnosis...</p>';
+
+      try {
+        // Fetch all data
+        const [loans, friendPaid, borrowings, settlements] = await Promise.all([
+          fetchAllRows(TABLE.loans),
+          fetchAllRows(TABLE.friendPaid),
+          fetchAllRows(TABLE.borrowings),
+          fetchAllRows(TABLE.settlements),
+        ]);
+
+        // Check for repayments field in database (should NOT exist)
+        const hasRepayments = loans.length > 0 && loans[0].repayments !== undefined;
+
+        // Calculate total repaid amounts from settlements
+        let totalSettlementAllocations = 0;
+        let settlementDetails = [];
+
+        for (const settlement of settlements) {
+          const allocations = settlement.allocations || [];
+          const settlementTotal = allocations.reduce((sum, a) => sum + (a.amount || 0), 0);
+          totalSettlementAllocations += settlementTotal;
+
+          settlementDetails.push({
+            friend: settlement.friend,
+            direction: settlement.direction,
+            amount: settlement.amount,
+            allocations: allocations.length,
+            timestamp: new Date(settlement.timestamp).toLocaleDateString()
+          });
+        }
+
+        // Calculate total repaid from loans/borrowings/friendPaid
+        const totalLoanRepaid = loans.reduce((sum, l) => sum + (l.repaid || 0), 0);
+        const totalBorrowingRepaid = borrowings.reduce((sum, b) => sum + (b.repaid || 0), 0);
+        const totalFriendPaidRepaid = friendPaid.reduce((sum, f) => sum + (f.repaid || 0), 0);
+        const totalRepaidInDatabase = totalLoanRepaid + totalBorrowingRepaid + totalFriendPaidRepaid;
+
+        // The mismatch: settlement allocations should equal repaid amounts
+        const mismatch = Math.abs(totalSettlementAllocations - totalRepaidInDatabase);
+
+        const report = `
+          <h2>Diagnosis Results</h2>
+
+          <h3 class="${mismatch > 1 ? 'error' : 'info'}">Summary</h3>
+          <pre>
+Database Tables Status:
+  - Loans: ${loans.length} records
+  - Friend-Paid Expenses: ${friendPaid.length} records
+  - Borrowings: ${borrowings.length} records
+  - Settlements: ${settlements.length} records
+
+Repayments Field in Database: ${hasRepayments ? 'YES (Good!)' : 'NO (Missing!)'}
+
+Financial Summary:
+  Total from settlement allocations: ₹${totalSettlementAllocations.toFixed(2)}
+  Total repaid in database:         ₹${totalRepaidInDatabase.toFixed(2)}
+
+  <span class="${mismatch > 1 ? 'error' : 'info'}">MISMATCH: ₹${mismatch.toFixed(2)}</span>
+          </pre>
+
+          ${mismatch > 1 ? `
+            <div class="error">
+              <h3>❌ Data Loss Detected!</h3>
+              <p>Your database is missing ₹${mismatch.toFixed(2)} worth of repayment records.</p>
+              <p>This happened because the database migration moved <code>repaid</code> amounts but lost the <code>repayments[]</code> array.</p>
+            </div>
+          ` : `
+            <div class="info">
+              <h3>✅ Data Looks Consistent</h3>
+              <p>Settlement allocations match repaid amounts.</p>
+            </div>
+          `}
+
+          <h3>Breakdown by Type</h3>
+          <table>
+            <tr>
+              <th>Type</th>
+              <th>Count</th>
+              <th>Total Amount</th>
+              <th>Total Repaid</th>
+              <th>Outstanding</th>
+            </tr>
+            <tr>
+              <td>Loans (you lent)</td>
+              <td>${loans.length}</td>
+              <td>₹${loans.reduce((s, l) => s + l.amount, 0).toFixed(2)}</td>
+              <td>₹${totalLoanRepaid.toFixed(2)}</td>
+              <td>₹${loans.reduce((s, l) => s + (l.amount - (l.repaid || 0)), 0).toFixed(2)}</td>
+            </tr>
+            <tr>
+              <td>Friend-Paid (they paid for you)</td>
+              <td>${friendPaid.length}</td>
+              <td>₹${friendPaid.reduce((s, f) => s + f.amount, 0).toFixed(2)}</td>
+              <td>₹${totalFriendPaidRepaid.toFixed(2)}</td>
+              <td>₹${friendPaid.reduce((s, f) => s + (f.amount - (f.repaid || 0)), 0).toFixed(2)}</td>
+            </tr>
+            <tr>
+              <td>Borrowings (you borrowed)</td>
+              <td>${borrowings.length}</td>
+              <td>₹${borrowings.reduce((s, b) => s + b.amount, 0).toFixed(2)}</td>
+              <td>₹${totalBorrowingRepaid.toFixed(2)}</td>
+              <td>₹${borrowings.reduce((s, b) => s + (b.amount - (b.repaid || 0)), 0).toFixed(2)}</td>
+            </tr>
+          </table>
+
+          <h3>Recent Settlements</h3>
+          <table>
+            <tr>
+              <th>Friend</th>
+              <th>Direction</th>
+              <th>Amount</th>
+              <th>Allocations</th>
+              <th>Date</th>
+            </tr>
+            ${settlementDetails.slice(0, 10).map(s => `
+              <tr>
+                <td>${s.friend}</td>
+                <td>${s.direction}</td>
+                <td>₹${s.amount.toFixed(2)}</td>
+                <td>${s.allocations} items</td>
+                <td>${s.timestamp}</td>
+              </tr>
+            `).join('')}
+          </table>
+
+          ${!hasRepayments ? `
+            <h3 class="warning">⚠️ Root Cause</h3>
+            <p>The <code>repayments[]</code> array field is missing from your database tables. This happened during migration when:</p>
+            <ol>
+              <li>Data was moved from preferences (which had repayments arrays) to database tables</li>
+              <li>The database tables were created WITHOUT a column for repayments</li>
+              <li>Only the <code>repaid</code> amount was migrated, not the detailed repayments history</li>
+            </ol>
+            <p><strong>Impact:</strong> Your reconciliation is broken. The app can't correctly calculate monthly cash flow because it doesn't know WHEN repayments happened, only the total repaid amount.</p>
+          ` : ''}
+
+          <h3>What This Means for Your ₹12k Mismatch</h3>
+          <p>The dashboard's "reconciliation bridge" tries to explain the difference between:</p>
+          <ul>
+            <li><strong>Personal Spend</strong> (category spending) = what you actually used</li>
+            <li><strong>Cash Outflow</strong> (bank account) = money that left your account</li>
+          </ul>
+          <p>The bridge needs to know:</p>
+          <ul>
+            <li>When you lent money (adds to receivables)</li>
+            <li>When friends repaid you (reduces receivables) ← <span class="error">THIS DATA IS LOST</span></li>
+            <li>When friends paid for you (adds to payables)</li>
+            <li>When you settled debts (reduces payables) ← <span class="error">THIS DATA IS LOST</span></li>
+          </ul>
+          <p>Without the monthly timing of repayments, the reconciliation can't balance.</p>
+        `;
+
+        output.innerHTML = report;
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">Error: ${error.message}</p><pre>${error.stack}</pre>`;
+      }
+    };
+  </script>
+</body>
+</html>

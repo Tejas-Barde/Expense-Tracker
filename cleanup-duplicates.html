@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Cleanup Duplicates</title>
+  <style>
+    body { font-family: system-ui; padding: 20px; max-width: 800px; margin: 0 auto; }
+    button { padding: 12px 24px; margin: 10px 5px; font-size: 16px; cursor: pointer; background: #ef4444; color: white; border: none; border-radius: 6px; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .success { color: green; font-weight: bold; }
+    .error { color: red; font-weight: bold; }
+    pre { background: #f5f5f5; padding: 15px; overflow: auto; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>🧹 Cleanup Duplicate Records</h1>
+
+  <button onclick="cleanupFriendPaid()">Clean Friend-Paid Duplicates</button>
+  <button onclick="runFreshMigration()">Run Fresh Migration</button>
+
+  <div id="output"></div>
+
+  <script type="module">
+    import { tablesDB, DB, TABLE, Query } from './src/lib/appwrite/client.js';
+
+    window.cleanupFriendPaid = async function() {
+      const output = document.getElementById('output');
+      output.innerHTML = '<p>🧹 Deleting friend-paid duplicates...</p>';
+
+      try {
+        let deleted = 0;
+        let progress = '';
+
+        while (true) {
+          // Fetch 100 at a time
+          const result = await tablesDB.listRows({
+            databaseId: DB,
+            tableId: TABLE.friendPaid,
+            queries: [Query.limit(100)]
+          });
+
+          if (result.rows.length === 0) break;
+
+          // Delete in batches
+          for (const row of result.rows) {
+            await tablesDB.deleteRow({
+              databaseId: DB,
+              tableId: TABLE.friendPaid,
+              rowId: row.$id
+            });
+            deleted++;
+
+            if (deleted % 10 === 0) {
+              progress = `Deleted ${deleted} records...`;
+              output.innerHTML = `<pre>${progress}</pre>`;
+            }
+          }
+        }
+
+        output.innerHTML = `<p class="success">✅ Deleted ${deleted} duplicate friend-paid records!</p>
+          <p>Now click "Run Fresh Migration"</p>`;
+
+      } catch (error) {
+        output.innerHTML = `<p class="error">❌ Error: ${error.message}</p>`;
+      }
+    };
+
+    window.runFreshMigration = async function() {
+      window.location.href = '/migrate-to-tables.html';
+    };
+  </script>
+</body>
+</html>
