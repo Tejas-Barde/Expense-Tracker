@@ -29,10 +29,21 @@ async function fetchAllRows<T>(tableId: string): Promise<T[]> {
       queries: [Query.limit(limit), Query.offset(offset)]
     });
 
-    all.push(...result.rows.map(row => ({
-      ...row,
-      id: row.$id,
-    } as T)));
+    all.push(...result.rows.map(row => {
+      const data: any = { ...row, id: row.$id };
+      // Parse repayments if stored as JSON string
+      if (data.repayments && typeof data.repayments === 'string') {
+        try {
+          data.repayments = JSON.parse(data.repayments);
+        } catch {
+          data.repayments = [];
+        }
+      }
+      if (!Array.isArray(data.repayments)) {
+        data.repayments = [];
+      }
+      return data as T;
+    }));
 
     if (result.rows.length < limit) break;
     offset += limit;
@@ -116,6 +127,7 @@ export async function addLoan(loan: Omit<Loan, "id" | "repaid">) {
       friend: normalizeFriendName(loan.friend),
       amount: loan.amount,
       repaid: 0,
+      repayments: JSON.stringify([]),
       note: loan.note || '',
       timestamp: loan.timestamp,
       expenseId: loan.expenseId || null,
@@ -154,6 +166,7 @@ export async function addBorrowing(borrowing: { lender: string; amount: number; 
       lender: normalizeFriendName(borrowing.lender),
       amount: borrowing.amount,
       repaid: 0,
+      repayments: JSON.stringify([]),
       note: borrowing.note || '',
       timestamp: borrowing.timestamp,
       expenseId: null,
@@ -182,11 +195,21 @@ export async function updateLoanRepaid(id: string, repaid: number) {
   if (!loan) throw new Error("Lending entry could not be found.");
   if (repaid < 0 || repaid > loan.amount) throw new Error("Repayment must be between zero and the amount lent.");
 
+  const previous = loan.repaid;
+  const received = Math.max(0, repaid - previous);
+  const repayments = [
+    ...(loan.repayments ?? []),
+    ...(received > 0 ? [{ amount: received, timestamp: new Date().toISOString() }] : []),
+  ];
+
   await tablesDB.updateRow({
     databaseId: DB,
     tableId: TABLE.loans,
     rowId: id,
-    data: { repaid },
+    data: {
+      repaid,
+      repayments: JSON.stringify(repayments),
+    },
   });
 }
 
@@ -209,6 +232,7 @@ export async function addFriendPaidExpense(expense: FriendPaidExpense) {
       personalShare: expense.personalShare || null,
       timestamp: expense.timestamp,
       repaid: 0,
+      repayments: JSON.stringify([]),
     },
     permissions: ownerPerms(userId),
   });
@@ -219,6 +243,13 @@ export async function updateFriendPaidRepaid(expenseId: string, repaid: number) 
   const debt = finance.friendPaidExpenses?.find((item) => item.expenseId === expenseId);
   if (!debt) throw new Error("Debt could not be found.");
   if (repaid < 0 || repaid > debt.amount) throw new Error("Payment must be between zero and the amount owed.");
+
+  const previous = debt.repaid ?? 0;
+  const paid = Math.max(0, repaid - previous);
+  const repayments = [
+    ...(debt.repayments ?? []),
+    ...(paid > 0 ? [{ amount: paid, timestamp: new Date().toISOString() }] : []),
+  ];
 
   // Find the row ID by expenseId
   const result = await tablesDB.listRows({
@@ -233,7 +264,10 @@ export async function updateFriendPaidRepaid(expenseId: string, repaid: number) 
     databaseId: DB,
     tableId: TABLE.friendPaid,
     rowId: result.rows[0].$id,
-    data: { repaid },
+    data: {
+      repaid,
+      repayments: JSON.stringify(repayments),
+    },
   });
 }
 
@@ -267,6 +301,7 @@ export async function recordFriendSettlement(
   }
 
   let remaining = amount;
+  const allocations: { targetId: string; amount: number }[] = [];
 
   // Apply settlement to debts/loans and update database
   if (direction === "to_friend") {
@@ -279,12 +314,17 @@ export async function recordFriendSettlement(
 
       remaining -= applied;
       const newRepaid = (debt.repaid ?? 0) + applied;
+      const repayments = [...(debt.repayments ?? []), { amount: applied, timestamp }];
+      allocations.push({ targetId: debt.expenseId, amount: applied });
 
       await tablesDB.updateRow({
         databaseId: DB,
         tableId: TABLE.friendPaid,
         rowId: debt.id,
-        data: { repaid: newRepaid },
+        data: {
+          repaid: newRepaid,
+          repayments: JSON.stringify(repayments),
+        },
       });
     }
 
@@ -297,12 +337,17 @@ export async function recordFriendSettlement(
 
       remaining -= applied;
       const newRepaid = borrowing.repaid + applied;
+      const repayments = [...(borrowing.repayments ?? []), { amount: applied, timestamp }];
+      allocations.push({ targetId: borrowing.id, amount: applied });
 
       await tablesDB.updateRow({
         databaseId: DB,
         tableId: TABLE.borrowings,
         rowId: borrowing.id,
-        data: { repaid: newRepaid },
+        data: {
+          repaid: newRepaid,
+          repayments: JSON.stringify(repayments),
+        },
       });
     }
   } else {
@@ -315,12 +360,17 @@ export async function recordFriendSettlement(
 
       remaining -= applied;
       const newRepaid = loan.repaid + applied;
+      const repayments = [...(loan.repayments ?? []), { amount: applied, timestamp }];
+      allocations.push({ targetId: loan.id, amount: applied });
 
       await tablesDB.updateRow({
         databaseId: DB,
         tableId: TABLE.loans,
         rowId: loan.id,
-        data: { repaid: newRepaid },
+        data: {
+          repaid: newRepaid,
+          repayments: JSON.stringify(repayments),
+        },
       });
     }
   }
@@ -336,6 +386,7 @@ export async function recordFriendSettlement(
       direction,
       amount,
       timestamp,
+      allocations: JSON.stringify(allocations),
     },
     permissions: ownerPerms(userId),
   });
